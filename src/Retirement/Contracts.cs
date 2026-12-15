@@ -1,0 +1,55 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
+namespace OperationsLab.Retirement;
+
+public sealed record Target(string EmpNo, string RetireDate)
+{
+    public string UserId => "M" + EmpNo;
+    public string SqlDate => RetireDate.Replace("-", "");
+
+    public void Validate()
+    {
+        if (EmpNo is null || !Regex.IsMatch(EmpNo, @"\A[0-9]{1,32}\z"))
+            throw new OperationError("사원번호는 숫자 1~32자리로 입력하세요.", 400);
+        if (!DateOnly.TryParseExact(RetireDate, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                                    DateTimeStyles.None, out _))
+            throw new OperationError("올바른 퇴사일을 입력하세요.", 400);
+    }
+}
+
+public sealed record Hr(string Field002, string Field025, string Field026, string Field029);
+public sealed record Attendance(string Field052, string Field050);
+public sealed record Account(string Field085, string Field093, string Field092);
+public sealed record DisplayInfo(string Name, string Store);
+public sealed record Snapshot(Hr[] People, Attendance[] Days, Account[] Accounts, DisplayInfo? Info)
+{
+    public bool Matches(Snapshot other) =>
+        People.SequenceEqual(other.People) && Days.SequenceEqual(other.Days)
+        && Accounts.SequenceEqual(other.Accounts) && Info == other.Info;
+}
+
+public sealed record Counts(int Hr, int Days, int Account);
+public sealed record Review(Target Target, Snapshot Data, string Status, string Message,
+                            Counts Planned, Guid? Token, string Sql);
+public sealed record Execution(Target Target, Guid Token, bool Confirmed);
+public sealed record Receipt(Counts Actual, Review Current);
+public sealed class OperationError(string message, int code = 409) : Exception(message)
+{
+    public int Code => code;
+}
+
+// Read and all writes within a callback share one consistent transaction.
+// The adapter commits only on normal return and rolls back on any exception.
+public interface IRetirementStore
+{
+    T Transaction<T>(Func<IRetirementSession, T> work);
+}
+
+public interface IRetirementSession
+{
+    Snapshot Read(Target target);
+    int UpdateHr(Target target);
+    int DeleteAttendance(Target target);
+    int DisableAccount(Target target);
+}
