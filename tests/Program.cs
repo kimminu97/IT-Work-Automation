@@ -1,5 +1,6 @@
 using OperationsLab.Retirement;
 using OperationsLab.Mock;
+using OperationsLab.Infrastructure.SqlServer;
 
 var store = new MockStore();
 var clock = new TestClock();
@@ -48,13 +49,13 @@ Test("근태 삭제 대상 0건", () =>
 foreach (var (id, status, reason) in new[] {
     ("9999999","missing","인사정보가 없습니다"), ("9901003","review","계정이 존재하지 않습니다"),
     ("9901004","completed","이미 퇴사"), ("9901005","review","인사정보가 2건"),
-    ("9901006","review","계정이 2건"), ("9901007","review","일부만 처리") })
+    ("9901006","review","계정이 2건"), ("9901007","partial","일부 항목") })
 {
     Test(reason, () =>
     {
         var plan = service.Preview(normal with { EmpNo = id });
-        Assert(plan.Status == status && plan.Message.Contains(reason) && plan.Token is null);
-        Assert(plan.Planned == new Counts(0,0,0));
+        Assert(plan.Status == status && plan.Message.Contains(reason) && (plan.Token != null) == (status == "partial"));
+        Assert(plan.Planned == new Counts(plan.Data.People.Length,plan.Data.Days.Length,plan.Data.Accounts.Length));
         Denied(() => service.Execute(new(plan.Target, Guid.NewGuid(), true)), "유효하지");
     });
 }
@@ -95,7 +96,8 @@ Test("완료 후 재실행 차단 및 다른 날짜 조회", () =>
     service.Execute(request);
     Denied(() => service.Execute(request), "유효하지");
     var again = service.Preview(normal with { RetireDate = "2026-03-01" });
-    Assert(again.Status == "completed" && again.Token == null);
+    Assert(again.Status == "partial" && again.Token != null && again.Data.Days.Length == 2);
+    Assert(service.Preview(normal).Token == null);
 });
 Test("조회 후 근태 원본 변경 감지", () =>
 {
@@ -275,6 +277,133 @@ Test("SQL 파일 간 내용 교체 차단", () => InSqlCopy((dir,svc) =>
     Denied(() => svc.Execute(req),"승인되지");
     Unchanged(before);
 }));
+var checks = new Checks(Path.Combine(AppContext.BaseDirectory, "Infrastructure", "SqlServer"));
+var target = new Target("0001009","2026-03-31");
+var settings = new SqlServerSettings(Mode:"MSSQL", Server:"fixture.invalid");
+var input = new SaveSettings { Settings = settings };
+LabEnvironment Lab(FakeSql fake) => new(service, fake, checks, new RetirementRepository(catalog));
+Review Preview(LabEnvironment lab) => lab.PreviewAsync(target,default).GetAwaiter().GetResult();
+LabEnvironment Connected(FakeSql fake)
+{
+    var lab = Lab(fake);
+    lab.Apply(input);
+    lab.TestAsync(default).GetAwaiter().GetResult();
+    lab.CheckSchemaAsync(default).GetAwaiter().GetResult();
+    return lab;
+}
+Test("기본 Mock과 MSSQL 설정·연결·스키마 단계 구분", () =>
+{
+    var fake = new FakeSql();
+    var lab = Lab(fake);
+    Assert(lab.IsMock && Preview(lab).Token != null && fake.Opens == 0);
+    Denied(() => lab.Apply(new() { Settings = settings with { Server = "" } }), "서버");
+    lab.Apply(input);
+    Denied(() => Preview(lab),"스키마");
+    lab.TestAsync(default).GetAwaiter().GetResult();
+    Denied(() => Preview(lab),"스키마");
+    Assert(fake.Commands.Count == 1 && fake.Commands[0].Text.Contains("SERVERPROPERTY"));
+    lab.CheckSchemaAsync(default).GetAwaiter().GetResult();
+    Assert(fake.Commands.Count(c => c.Text.Contains("INFORMATION_SCHEMA")) == 1);
+});
+Test("연결 실패 후에도 MSSQL 유지, 암호와 원본 오류 제외", () =>
+{
+    var fake = new FakeSql { Offline = true };
+    var lab = Lab(fake);
+    var sentinel = Guid.NewGuid().ToString();
+    lab.Apply(new(){ Settings = settings with { Auth="Sql",Login="fixture" }, Password=sentinel });
+    try { lab.TestAsync(default).GetAwaiter().GetResult(); throw new Exception("unexpected success"); }
+    catch (InvalidOperationException ex) { Assert(!SqlErrors.Explain(ex).Contains(ex.Message)); }
+    Assert(!lab.IsMock && !System.Text.Json.JsonSerializer.Serialize(lab.Status()).Contains(sentinel));
+    Denied(() => Preview(lab),"스키마");
+    Denied(lab.RequireMock,"조회 연동");
+});
+Test("검증된 조회 원문 3개와 SqlCommand, 파라미터·선행 0·날짜 타입", () =>
+{
+    var fake = new FakeSql();
+    var result = Preview(Connected(fake));
+    Assert(result.Sql.Version != catalog.Load(target).Version && result.Token == null && !result.CanSimulate);
+    Assert(fake.Commands.Count == 7);
+    var reads = fake.Commands.Skip(4).ToArray();
+    for (int i=0; i<3; i++)
+    {
+        var (text,args) = reads[i];
+        var step = result.Sql.Reads[i];
+        Assert(ReferenceEquals(text,step.Text) && text == File.ReadAllText(Path.Combine(directory,step.File)));
+        Assert(args.Select(p => p.ParameterName).SequenceEqual(step.Parameters));
+        Assert(!text.Contains(target.EmpNo));
+    }
+    Assert((string)reads[0].Args[0].Value == "0001009" && reads[0].Args[0].Size == 16);
+    Assert((string)reads[2].Args[0].Value == "M0001009");
+    Assert(reads[1].Args[1].SqlDbType == System.Data.SqlDbType.DateTime2
+        && (DateTime)reads[1].Args[1].Value == new DateTime(2026,3,31));
+    Assert(result.Trace!.Runs.All(r=>r.Rows == 1 && r.Success) && result.Trace.Warning != null);
+});
+Test("중복 컬럼은 앞쪽 명시값 우선, 미확인 정보·민감 컬럼 제외", () =>
+{
+    var result = Preview(Connected(new FakeSql()));
+    Assert(result.Data.Info == null && result.Data.People.Single().Field025 == "71");
+    Assert(result.Data.Accounts.Single().Field092 == "N" && result.Data.Days.Length == 1 && result.Status == "partial");
+    var json = System.Text.Json.JsonSerializer.Serialize(result);
+    Assert(!json.Contains("do-not-return") && !json.Contains("wrong") && !json.Contains("PASSWORD"));
+});
+Test("알 수 없는 인사 코드와 계정 누락에도 근태 조회", () =>
+{
+    var result = Preview(Connected(new FakeSql { Code = "ZX", MissingAccount = true }));
+    Assert(result.Data.People.Single().Field025 == "ZX" && result.Status == "review");
+    Assert(result.Planned == new Counts(1,1,0) && result.Trace!.Runs[2].Rows == 0);
+});
+Test("문자 날짜는 yyyyMMdd로 바인딩, 숫자 사번의 선행 0 손실 차단", () =>
+{
+    var fake = new FakeSql { DateType = "char" };
+    var result = Preview(Connected(fake));
+    Assert((string)fake.Commands[5].Args[1].Value == "20260331");
+    Denied(() => Parameters.Bind("@EmpNo","dbo.Personnel", result.Sql.Bindings,
+        [new("Personnel","Field002","int",null,10,0,null,false)]),"보존");
+    Denied(() => Parameters.Bind("@Other","dbo.Personnel",result.Sql.Bindings,[]),"등록되지");
+});
+foreach (var part in new[]{"server","database"})
+    Test("접속 대상 변경 후 재확인 " + part, () =>
+    {
+        var fake = new FakeSql();
+        var lab = Connected(fake);
+        if (part == "server") fake.Server = "different"; else fake.Database = "different";
+        Denied(() => Preview(lab),"달라졌습니다");
+        Denied(() => Preview(lab),"스키마");
+        Assert(fake.Commands.Count == 4);
+    });
+Test("중간 SELECT 실패 시 실패 내역과 미실행 구분, 민감 오류 차단", () =>
+{
+    var result = Preview(Connected(new FakeSql { FailAttendance = true }));
+    Assert(result.Status == "failed" && result.Trace!.Runs.Length == 2 && !result.Trace.Runs[1].Success);
+    Assert(!result.Message.Contains("do-not-return") && result.Data.People.Length == 0);
+});
+Test("환경 및 설정 적용 시 기존 조회·승인과 스키마 무효화", () =>
+{
+    var lab = Lab(new FakeSql());
+    var review = service.Preview(normal);
+    var permit = Request(service.Preview(normal));
+    lab.Apply(input);
+    Denied(() => service.Execute(permit),"유효하지");
+    Denied(() => service.Approve(Confirm(review)),"유효하지");
+    lab.TestAsync(default).GetAwaiter().GetResult();
+    lab.CheckSchemaAsync(default).GetAwaiter().GetResult();
+    lab.Apply(new(){ Settings = settings with { CommandTimeout = 21 } });
+    Denied(() => Preview(lab),"스키마");
+});
+Test("MSSQL 파일 변경 및 누락 시 조회 차단", () => InSqlCopy((dir,_) =>
+{
+    var sql = new SqlCatalog(dir);
+    File.AppendAllText(Path.Combine(dir,"SelectEmployee.sql")," ");
+    Denied(() => sql.LoadReadOnly(target),"승인되지");
+    File.Delete(Path.Combine(dir,"SelectAccount.sql"));
+    Denied(() => sql.LoadReadOnly(target),"읽을 수 없습니다");
+}));
+Test("Mock 부분 처리 경고 및 같은 대상 재실행 방지", () =>
+{
+    var partial = normal with { EmpNo = "9901007" };
+    Assert(service.Preview(partial).Status == "partial");
+    Assert(Run(partial).Actual.Days == 5 && service.Preview(partial).Token == null);
+});
 Console.WriteLine($"{passed} tests passed");
 
 sealed class TestClock : TimeProvider

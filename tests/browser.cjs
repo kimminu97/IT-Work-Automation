@@ -1,4 +1,4 @@
-// Run against a disposable Phase 2 instance. This resets all in-memory fixtures.
+// Run against a disposable Phase 3 instance. This resets all in-memory fixtures.
 const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 const base = 'http://localhost:5186';
@@ -21,12 +21,14 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
       !document.querySelector('#scenarios').disabled, id);
   };
   const reset = () => context.request.post(base+'/api/mock/reset',{data:{}});
+  let switched = false;
   const confirm = async () => {
     await find('#checked').check();
     await click('#execute');
     await click('dialog .danger');
   };
   try {
+    assert.equal((await (await context.request.get(base+'/api/settings')).json()).settings.mode,'Mock');
     assert.equal((await reset()).status(),200);
     await page.goto(base);
     await text('.profile','M9901001');
@@ -83,12 +85,12 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     assert.ok(await find('footer').isHidden());
     await find('#empNo').fill('9901001');
     assert.equal(await find('.profile').count(),0);
-    await click('.primary');
+    await click('#search .primary');
     await find('#checked').check();
     await find('#retireDate').fill('2026-04-01');
     assert.ok(await find('#execute').isDisabled());
     assert.ok(!await find('#checked').isChecked());
-    await click('.primary');
+    await click('#search .primary');
     await text('.total','4건');
     await click('#clear');
     assert.equal(await find('#empNo').inputValue(),'');
@@ -105,7 +107,7 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     await click('dialog .danger');
     await text('#notice','재조회로 검증');
     assert.deepEqual(await find('.counts b').allTextContents(),['1','5','1']);
-    await text('.profile','미사용');
+    await text('.profile dd','N');
     await text('.attendance','삭제할 근태기록이 없습니다');
     assert.ok(await find('footer').isHidden());
     await page.reload();
@@ -113,12 +115,17 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     assert.ok(await find('footer').isHidden());
     console.log('PASS  모달 취소·실행, 서버 상태 변경, 재조회와 중복 차단');
 
-    for (const id of ['9901003','9901004','9901005','9901006','9901007','9999999']) {
+    for (const id of ['9901003','9901004','9901005','9901006','9999999']) {
       await scenario(id);
       assert.ok(await find('footer').isHidden());
       assert.ok((await find('#notice').innerText()).length > 5);
     }
-    console.log('PASS  미등록·누락·중복·퇴사·일부 처리 제한');
+    await scenario('9901007');
+    await text('#notice','일부 항목');
+    await text('.attendance','삭제 예정');
+    await confirm();
+    await text('#notice','재조회로 검증');
+    console.log('PASS  미등록·누락·중복·퇴사 경고 및 부분 처리 검토');
     await scenario('9901002');
     await text('.attendance','삭제할 근태기록이 없습니다');
     await confirm();
@@ -127,8 +134,8 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     await scenario('9901008');
     await confirm();
     await text('#notice','전체 롤백');
-    await click('.primary');
-    await text('.profile','재직');
+    await click('#search .primary');
+    await text('.profile dd','01');
     await text('.total','5건');
     console.log('PASS  0건 성공 및 실패 후 롤백 재조회');
 
@@ -148,9 +155,71 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     await click('.shortcut');
     await text('.available','처리 가능');
     console.log('PASS  대량 목록·화면 너비·초기화·메뉴 이동');
+    const ticket = await preview();
+    const approved = await (await post('approve',{...approve,token:ticket.token})).json();
+    await click('[data-page=settings]');
+    await find('select[name=mode]').selectOption('MSSQL');
+    await find('input[name=server]').fill('invalid.example');
+    await find('select[name=auth]').selectOption('Sql');
+    await find('input[name=login]').fill('test-user');
+    const sentinel = require('node:crypto').randomUUID();
+    await find('#dbPassword').fill(sentinel);
+    switched = true;
+    await click('#apply');
+    await text('.mock','MSSQL');
+    assert.equal(await find('#dbPassword').inputValue(),'');
+    const status = await (await context.request.get(base+'/api/settings')).text();
+    assert.ok(!status.includes(sentinel) && !status.includes('password'));
+    assert.ok(await page.evaluate(()=>!localStorage.length && !sessionStorage.length));
+    await click('[data-page=retirement]');
+    await text('#readOnly','변경 기능은 제공되지 않습니다');
+    assert.ok(await find('#execute').isDisabled() && await find('#execute').isVisible());
+    assert.equal(await find('.profile').count(),0);
+    assert.equal((await post('preview',target)).status(),409);
+    assert.equal((await post('execute',{...bare,token:approved.token})).status(),403);
+    assert.equal((await post('approve',approve)).status(),403);
+    assert.equal((await post('execute',{...bare,mode:'Mock'})).status(),403);
+    assert.equal((await reset()).status(),403);
+    console.log('PASS  MSSQL 설정 및 응답, 변경 API 차단 (DB 연결 시도 없음)');
+    // Only the browser receives this fixture. It never opens a database connection.
+    const sample = structuredClone(initial);
+    sample.token = null;
+    sample.sql.environment = 'MSSQL';
+    sample.status = 'partial';
+    sample.message = '일부 항목이 이미 목표 값입니다.';
+    sample.trace = {
+      server:'fixture',database:'default',warning:'Field050에 시간이 포함됩니다.',
+      runs:reads.map((file,i)=>({file,parameters:['@EmpNo = 9901001 (NVarChar(16))'],rows:i===1?5:1,ms:i+1,success:true}))
+    };
+    sample.data.info = null;
+    sample.data.people[0].Field025 = '71';
+    sample.data.days[0].Field050 = '2026-04-05 12:00:00';
+    await page.route('**/api/retirement/preview',route=>route.fulfill({json:sample}));
+    await find('#empNo').fill(target.empNo);
+    await find('#retireDate').fill(target.retireDate);
+    await click('#search .primary');
+    await text('.profile','미확인');
+    await text('.attendance','시간이 포함');
+    await text('.attendance','12:00:00');
+    await click('.sql > summary');
+    await text('.reads','성공 · 5건');
+    await text('.reads','NVarChar(16)');
+    await text('.writes','미실행');
+    await text('.sql-meta','fixture');
+    assert.ok(await find('#execute').isDisabled());
+    await page.unroute('**/api/retirement/preview');
+    console.log('PASS  조회 전용 화면의 실행 정보·변경 미실행 표시 (응답 대역)');
+    await click('[data-page=settings]');
+    await find('select[name=mode]').selectOption('Mock');
+    await click('#apply');
+    await text('.mock','Mock 모드');
+    assert.equal((await post('execute',{...bare,token:approved.token})).status(),409);
+    assert.deepEqual((await preview()).data,initial.data);
+    console.log('PASS  환경 전환 후 이전 승인 무효화');
     assert.deepEqual(errors,[]);
   } finally {
-    await reset();
+    if (switched) await context.request.post(base+'/api/settings',{data:{settings:{mode:'Mock'}}});
+    if ((await (await context.request.get(base+'/api/settings')).json()).settings.mode === 'Mock') await reset();
     await browser.close();
   }
 })().catch(error=>{console.error(error); process.exitCode=1;});

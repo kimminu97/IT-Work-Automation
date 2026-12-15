@@ -51,9 +51,11 @@ export function modal(title, body, action, onConfirm) {
   dialog.showModal();
 }
 
+let revision;
+export function setRevision(value) { revision = value; }
 export async function api(path, body) {
   const response = await fetch('/api/' + path, body ? {
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
+    method:'POST', headers:{'Content-Type':'application/json',...(revision ? {'X-Lab-Revision':revision} : {})}, body:JSON.stringify(body)
   } : {});
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) throw new Error(data?.error || '요청을 처리할 수 없습니다. 입력값과 서버 상태를 확인하세요.');

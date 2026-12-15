@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace OperationsLab.Retirement;
 
 public sealed class RetirementService(IRetirementStore store, TimeProvider clock, SqlCatalog sql)
@@ -15,7 +13,7 @@ public sealed class RetirementService(IRetirementStore store, TimeProvider clock
         {
             var plan = sql.Load(target);
             var current = store.Transaction(db => Inspect(db, target, plan));
-            if (current.Status != "ready") return current;
+            if (!current.CanSimulate) return current;
 
             var now = clock.GetUtcNow();
             foreach (var id in tickets.Where(t => t.Value.Expires <= now).Select(t => t.Key).ToArray())
@@ -44,7 +42,7 @@ public sealed class RetirementService(IRetirementStore store, TimeProvider clock
         if (plan.Version != reviewed.Sql.Version || plan.Bindings != reviewed.Sql.Bindings)
             throw new OperationError("SQL 또는 파라미터가 변경되었습니다. 다시 조회하세요.");
         var now = Inspect(db, reviewed.Target, plan);
-        if (now.Status != "ready" || now.Planned != reviewed.Planned || !now.Data.Matches(reviewed.Data))
+        if (!now.CanSimulate || now.Planned != reviewed.Planned || !now.Data.Matches(reviewed.Data))
             throw new OperationError("조회 후 대상 데이터가 변경되었습니다. 다시 조회하세요.");
         return now;
     }
@@ -93,6 +91,11 @@ public sealed class RetirementService(IRetirementStore store, TimeProvider clock
         }
     }
 
+    public void Invalidate()
+    {
+        lock (gate) tickets.Clear();
+    }
+
     public void ResetMock(Action reset)
     {
         lock (gate)
@@ -110,34 +113,35 @@ public sealed class RetirementService(IRetirementStore store, TimeProvider clock
     private static Review Inspect(IRetirementSession db, Target target, SqlPlan sql)
     {
         var data = db.Read(target);
-        Review Blocked(string message, string status = "review") =>
-            new(target, data, status, message, new(0, 0, 0), null, sql);
-
-        if (data.People.Length == 0) return Blocked("사원번호에 해당하는 인사정보가 없습니다.", "missing");
-        if (data.People.Length != 1) return Blocked($"인사정보가 {data.People.Length}건 조회되었습니다. 중복 데이터를 확인하세요.");
-        if (data.Accounts.Length == 0) return Blocked("IT 계정이 존재하지 않습니다.");
-        if (data.Accounts.Length != 1) return Blocked($"IT 계정이 {data.Accounts.Length}건 조회되었습니다. 중복 데이터를 확인하세요.");
-
-        var hr = data.People[0];
-        var account = data.Accounts[0];
-        if (hr.Field025 == "71" && hr.Field029 == "" && account is { Field093: "", Field092: "N" }
-            && DateOnly.TryParseExact(hr.Field026, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var saved))
-        {
-            // A different requested date must never hide leftover attendance after the saved date.
-            var recorded = target with { RetireDate = saved.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) };
-            var savedData = target == recorded ? data : db.Read(recorded);
-            if (savedData.Days.Length == 0)
-                return Blocked($"이미 퇴사 처리된 사원입니다. 등록된 퇴사일은 {recorded.RetireDate}입니다.", "completed");
-        }
-
+        var review = Describe(target, data, sql);
+        if (!review.CanSimulate) return review;
+        var hr = data.People.Single();
+        var account = data.Accounts.Single();
         if (hr.Field002 != target.EmpNo || account.Field085 != target.UserId() ||
             data.Days.Any(day => day.Field052 != target.EmpNo || string.CompareOrdinal(day.Field050, target.SqlDate()) <= 0))
-            return Blocked("조회된 변경 대상이 입력한 사원번호 또는 날짜 조건과 다릅니다.");
+            return review with { Status = "review", Message = "조회된 대상이 입력한 사원번호 또는 날짜 조건과 다릅니다." };
+        return review;
+    }
 
-        if (hr.Field025 != "01" || hr.Field026 != "" || string.IsNullOrWhiteSpace(hr.Field029)
-            || account.Field092 != "Y" || string.IsNullOrWhiteSpace(account.Field093))
-            return Blocked("일부만 처리되었거나 상태가 불명확합니다. 인사·근태 및 계정정보를 확인하세요.");
-
-        return new(target, data, "ready", "", new(1, data.Days.Length, 1), null, sql);
+    // Describes SELECT results only. No filtering by personnel or account code.
+    public static Review Describe(Target target, Snapshot data, SqlPlan sql)
+    {
+        var counts = new Counts(data.People.Length, data.Days.Length, data.Accounts.Length);
+        Review Result(string status, string message) => new(target, data, status, message, counts, null, sql);
+        var warnings = new List<string>();
+        if (counts.Hr == 0) warnings.Add("인사정보가 없습니다.");
+        if (counts.Hr > 1) warnings.Add($"인사정보가 {counts.Hr}건 조회되었습니다.");
+        if (counts.Account == 0) warnings.Add("IT 계정이 존재하지 않습니다.");
+        if (counts.Account > 1) warnings.Add($"IT 계정이 {counts.Account}건 조회되었습니다.");
+        if (warnings.Count > 0) return Result(counts.Hr == 0 ? "missing" : "review", string.Join(" ", warnings));
+        var hr = data.People[0];
+        var account = data.Accounts[0];
+        bool[] matches = [hr.Field025 == "71", hr.Field026 == target.SqlDate(), hr.Field029 == "",
+                          account.Field093 == "", account.Field092 == "N"];
+        if (matches.All(m => m) && counts.Days == 0)
+            return Result("completed", "이미 퇴사 처리된 상태와 일치합니다. 삭제 대상이 없습니다.");
+        if (matches.Any(m => m))
+            return Result("partial", "일부 항목이 이미 목표 값입니다. 입력한 퇴사일과 근태기록을 확인하세요.");
+        return Result("ready", "");
     }
 }

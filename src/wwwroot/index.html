@@ -19,11 +19,11 @@
       <button disabled><i data-icon="db"></i>마스터 데이터 관리<small>준비 중</small></button>
       <hr>
       <button disabled><i data-icon="history"></i>작업 이력<small>준비 중</small></button>
-      <button disabled><i data-icon="settings"></i>환경 설정<small>준비 중</small></button>
+      <a href="#settings" data-page="settings"><i data-icon="settings"></i>환경 설정</a>
     </nav>
     <div class="aside-end">
       <button id="help"><i data-icon="help"></i>사용 가이드</button>
-      <span>IT Operations Lab <b>v1.0</b></span>
+      <span>IT Operations Lab <b>Phase 3</b></span>
     </div>
   </aside>
   <button id="shade" aria-label="메뉴 닫기"></button>
@@ -31,7 +31,7 @@
     <header>
       <button id="menu" aria-label="사이드바 전환" aria-controls="sidebar"><i data-icon="panel"></i></button>
       <div class="crumb"><span id="parent">인사·근태 관리<i data-icon="right"></i></span><strong id="current">IT 퇴사자 처리</strong></div>
-      <span class="mock"><i data-icon="flask"></i>Mock 모드</span>
+      <span class="mock">환경 확인 중</span>
       <button id="reset"><i data-icon="refresh"></i>Mock 데이터 초기화</button>
     </header>
     <main>
@@ -39,10 +39,15 @@
         <h1>대시보드</h1>
         <a class="card shortcut" href="#retirement"><i data-icon="users"></i><div><small>인사·근태 관리</small><h2>IT 퇴사자 처리</h2></div><i data-icon="right"></i></a>
       </section>
+      <section id="settings" hidden></section>
       <section id="retirement">
         <div class="title">
           <h1>IT 퇴사자 처리</h1>
           <button id="scenarios" class="outline"><i data-icon="layers"></i>테스트 시나리오<i data-icon="down"></i></button>
+        </div>
+        <div id="readOnly" class="read-banner" hidden>
+          <strong>MSSQL · LocalDatabase</strong>현재 MSSQL 조회 연동 단계입니다. 실제 데이터 변경 기능은 제공되지 않습니다.
+          <a href="#settings">연결 설정</a>
         </div>
         <form id="search" class="card" aria-label="대상자 조회">
           <label>사원번호<input id="empNo" type="text" autocomplete="off" inputmode="numeric" placeholder="사원번호 입력" required></label>
@@ -57,6 +62,7 @@
     <footer hidden>
       <div class="actions">
         <label><input id="checked" type="checkbox">변경 예정 내역을 확인했습니다.</label>
+        <span id="readFoot" hidden>조회 전용 · 변경 SQL 미실행</span>
         <button id="execute" class="danger" disabled><i data-icon="userMinus"></i>퇴사 처리 실행</button>
       </div>
     </footer>

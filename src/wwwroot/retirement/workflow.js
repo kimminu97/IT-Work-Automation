@@ -9,6 +9,8 @@ const date = $('#retireDate');
 const target = () => ({ empNo: emp.value, retireDate: date.value });
 let review;
 let busy = false;
+let readOnly = false;
+let generation = 0;
 
 function message(text, color = '') {
   $('#notice').className = color;
@@ -19,7 +21,7 @@ function invalidate(text = '') {
   review = null;
   check.checked = false;
   execute.disabled = true;
-  $('footer').hidden = true;
+  $('footer').hidden = !readOnly || $('#retirement').hidden;
   $('#results').replaceChildren();
   message(text);
 }
@@ -28,11 +30,12 @@ function display(data, actual) {
   invalidate();
   review = data;
   $('#results').innerHTML = render(data, actual);
-  $('footer').hidden = !data.token || $('#retirement').hidden;
+  $('footer').hidden = (!readOnly && !data.token) || $('#retirement').hidden;
   if (actual) message('퇴사 처리를 완료하고 재조회로 검증했습니다. Mock 모드로 실제 DB는 변경되지 않았습니다.', 'success');
-  else if (data.status === 'review') message('확인 필요 · ' + data.message, 'warning');
+  else if (data.status === 'failed') message('조회 실패 · ' + data.message, 'warning');
+  else if (data.status !== 'ready') message('확인 필요 · ' + data.message, 'warning');
   else if (data.message) message(data.message, data.status === 'completed' ? '' : 'warning');
-  else if (data.target.empNo === '9901008') message('롤백 테스트입니다. 계정 변경 단계에서 오류가 발생하도록 설정되어 있습니다.', 'warning');
+  else if (!readOnly && data.target.empNo === '9901008') message('롤백 테스트입니다. 계정 변경 단계에서 오류가 발생하도록 설정되어 있습니다.', 'warning');
 }
 
 async function run(task) {
@@ -47,13 +50,15 @@ async function run(task) {
   } finally {
     busy = false;
     controls.forEach(el => el.disabled = false);
-    execute.disabled = !check.checked || !review?.token;
+    execute.disabled = readOnly || !check.checked || !review?.token;
   }
 }
 
 async function preview() {
   invalidate('대상자를 조회하고 있습니다.');
-  display(await api('retirement/preview', target()));
+  const current = generation;
+  const result = await api('retirement/preview', target());
+  if (current === generation) display(result);
 }
 
 function loadScenario(id) {
@@ -62,14 +67,21 @@ function loadScenario(id) {
   return preview();
 }
 
-export function start() {
-  run(() => loadScenario('9901001'));
+export function start(mode, initial) {
+  generation++;
+  readOnly = mode === 'MSSQL';
+  $('#readOnly').hidden = $('#readFoot').hidden = !readOnly;
+  $('.actions label').hidden = $('#reset').hidden = $('#scenarios').hidden = readOnly;
+  emp.inputMode = readOnly ? 'text' : 'numeric';
+  form.reset();
+  invalidate('사원번호와 퇴사일을 입력한 후 조회하세요.');
+  if (initial && !readOnly) run(() => loadScenario('9901001'));
 }
 
 export function showActions(active) {
   check.checked = false;
   execute.disabled = true;
-  $('footer').hidden = !active || !review?.token;
+  $('footer').hidden = !active || (!readOnly && !review?.token);
 }
 
 form.oninput = () => invalidate('입력값이 변경되었습니다. 대상자를 다시 조회하세요.');
@@ -84,7 +96,7 @@ $('#clear').onclick = () => {
 };
 check.onchange = () => execute.disabled = !check.checked || !review?.token || busy;
 execute.onclick = () => {
-  if (!review?.token || !check.checked || busy) return;
+  if (readOnly || !review?.token || !check.checked || busy) return;
   const { target: reviewed, token, planned } = review;
   modal('퇴사 처리를 실행하시겠습니까?', `
     <dl class="confirm"><div><dt>사원번호</dt><dd>${esc(reviewed.empNo)}</dd></div>
@@ -98,6 +110,7 @@ execute.onclick = () => {
         target: input, token, version: review.sql.version, confirmed: true
       });
       const receipt = await api('retirement/execute', { target: input, token: approval.token, confirmed: true });
+      if (readOnly || review?.token !== token) return;
       display(receipt.current, receipt.actual);
       window.scrollTo(0, 0);
     }));

@@ -1,0 +1,138 @@
+import { $, api, esc, icon, setRevision } from './ui.js';
+import { start } from './retirement/workflow.js';
+
+const channel = new BroadcastChannel('lab-settings');
+const panel = $('#settings');
+panel.innerHTML = `
+  <div class="title"><h1>환경 설정</h1><a class="outline" href="#retirement">IT 퇴사자 처리 ${icon('right')}</a></div>
+  <div class="config">
+    <form class="card" id="connection" autocomplete="off">
+      <h2>${icon('db')} 데이터베이스 연결</h2>
+      <label>실행 환경<select name="mode"><option value="Mock">Mock · 가상 데이터</option><option value="MSSQL">MSSQL · 조회 전용</option></select></label>
+      <fieldset id="dbFields" disabled>
+        <label class="wide">SQL Server 주소<input name="server" required placeholder="인스턴스와 포트는 아래에 별도 입력"></label>
+        <label>포트<input type="number" name="port" min="1" max="65535" placeholder="선택 사항"></label>
+        <label>인스턴스<input name="instance" placeholder="포트와 택일"></label>
+        <label>연결 데이터베이스<input name="database" required></label>
+        <label>인증 방식<select name="auth"><option value="Windows">Windows 인증</option><option value="Sql">SQL Server 인증</option></select></label>
+        <label>로그인 ID<input name="login" autocomplete="off" required></label>
+        <label>비밀번호<input type="password" id="dbPassword" autocomplete="new-password" required></label>
+        <label>연결 제한 시간 (초)<input name="connectTimeout" type="number" required min="1" max="300"></label>
+        <label>명령 제한 시간 (초)<input name="commandTimeout" type="number" required min="1" max="3600"></label>
+      </fieldset>
+      <p id="authHelp"></p>
+      <p>설정은 서버 메모리에서만 유지됩니다. 적용 시 모든 탭의 기존 조회와 승인이 무효화됩니다.</p>
+      <div class="config-actions"><button class="primary" id="apply">설정 적용</button></div>
+    </form>
+    <section class="card">
+      <h2>${icon('panel')} 연결 및 스키마 확인</h2>
+      <p>업무 SQL 대상은 <b>LocalDatabase.dbo</b>로 고정됩니다. 기본 DB를 변경해도 대상은 바뀌지 않습니다.</p>
+      <div class="config-actions"><button class="outline" id="testConnection">1. 연결 테스트</button><button class="outline" id="checkSchema">2. 스키마 확인</button></div>
+      <div id="configStatus" role="status"></div>
+      <div id="identity"></div><div id="columns"></div>
+    </section>
+  </div>`;
+const form = $('#connection');
+const fields = form.elements;
+const password = $('#dbPassword');
+const notice = $('#configStatus');
+let state;
+let busy = false;
+let dirty = false;
+
+function controls() {
+  const mock = fields.mode.value === 'Mock';
+  const windows = fields.auth.value === 'Windows';
+  $('#dbFields').disabled = mock || busy;
+  fields.mode.disabled = busy;
+  fields.login.disabled = password.disabled = windows;
+  $('#apply').disabled = !state || busy;
+  $('#testConnection').disabled = busy || dirty || mock || !state;
+  $('#checkSchema').disabled = $('#testConnection').disabled || !state?.test;
+  $('#authHelp').textContent = mock ? 'Mock에서는 외부 DB에 접속하지 않습니다.' :
+    windows ? 'Windows 인증은 이 프로그램의 서버 프로세스를 실행한 Windows 계정을 사용합니다.' :
+    '설정을 적용할 때마다 비밀번호를 입력하세요. 적용 후 입력란은 비워집니다.';
+}
+
+function show(data, initial = false) {
+  state = data;
+  setRevision(data.revision);
+  const s = data.settings;
+  for (const [key,value] of Object.entries(s)) fields.namedItem(key).value = value ?? '';
+  password.value = '';
+  dirty = false;
+  const live = s.mode === 'MSSQL';
+  $('.mock').innerHTML = live ? icon('db') + 'MSSQL · 조회 전용' : icon('flask') + 'Mock 모드';
+  $('.mock').classList.toggle('live',live);
+  start(s.mode,initial);
+  const id = data.test?.identity;
+  $('#identity').innerHTML = id ? `<dl class="confirm">${[
+    ['환경','MSSQL · 연결 성공'],['서버',id.server],['버전',id.version],['현재 DB',id.database],
+    ['업무 대상','LocalDatabase'],['연결 소요 시간',data.test.ms+' ms']
+  ].map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>` : '';
+  $('#columns').innerHTML = data.schema ? `
+    ${data.warning ? '<p class="risk">'+esc(data.warning)+'</p>' : ''}
+    <h3>필수 컬럼 9개 확인 완료</h3>
+    <div class="schema-table"><table><thead><tr><th>테이블</th><th>컬럼</th><th>자료형</th><th>NULL</th></tr></thead>
+    <tbody>${data.schema.map(c => {
+      const size = c.length ?? (c.precision != null ? c.precision+','+c.scale : c.timePrecision);
+      return `<tr><td>${esc(c.table)}</td><td>${esc(c.column)}</td><td>${esc(c.type)}${size != null ? '('+esc(size === -1 ? 'max' : size)+')' : ''}</td><td>${c.nullable ? '허용' : '불가'}</td></tr>`;
+    }).join('')}</tbody></table></div>` : '';
+  notice.textContent = live ? data.schema ? '조회 준비 완료' : id ? '연결 성공 · 스키마 확인을 진행하세요.' : '설정 적용 후 연결 테스트를 진행하세요.' : 'Mock 환경에서는 연결 테스트가 필요하지 않습니다.';
+  controls();
+}
+
+form.oninput = event => {
+  if (['mode','auth'].includes(event.target.name)) password.value = '';
+  dirty = true;
+  controls();
+  notice.textContent = '변경한 설정을 먼저 적용하세요.';
+};
+
+async function submit(path, body, success) {
+  busy = true;
+  controls();
+  notice.textContent = '처리 중…';
+  try {
+    show(await api(path, body));
+    notice.textContent = success;
+  } catch (error) {
+    try { show(await api('settings')); } catch { state = null; }
+    notice.textContent = error.message;
+  } finally {
+    password.value = '';
+    busy = false;
+    controls();
+    channel.postMessage('refresh');
+  }
+}
+
+form.onsubmit = event => {
+  event.preventDefault();
+  const settings = {};
+  for (const key of Object.keys(state.settings)) {
+    const field = fields.namedItem(key);
+    settings[key] = field.type === 'number' ? (field.value ? Number(field.value) : null) : field.value.trim();
+  }
+  if (settings.mode === 'MSSQL' && settings.instance && settings.port) {
+    notice.textContent = '포트와 인스턴스 중 하나만 입력하세요.';
+    return;
+  }
+  if (settings.auth === 'Windows') settings.login = '';
+  const body = {settings, password:password.value};
+  password.value = '';
+  submit('settings',body,'설정을 적용했습니다.');
+};
+$('#testConnection').onclick = () => submit('settings/test',{},'연결 성공 · 스키마 확인을 진행하세요.');
+$('#checkSchema').onclick = () => submit('settings/schema',{},'스키마 확인 완료 · 사원번호와 퇴사일을 조회하세요.');
+
+export async function initialize() {
+  controls();
+  try { show(await api('settings'), true); }
+  catch { notice.textContent = '환경 정보를 불러오지 못했습니다. 서버 상태를 확인하세요.'; }
+}
+channel.onmessage = async () => {
+  $('dialog').close();
+  show(await api('settings'));
+  notice.textContent = '다른 탭에서 설정이 변경되었습니다.';
+};

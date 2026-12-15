@@ -46,6 +46,29 @@ header{height:57px;background:white;border-bottom:1px solid var(--line);padding:
 .right{width:14px;height:14px}
 .mock{margin-left:auto;gap:6px;padding:4px 10px;border:1px solid #f6d496;border-radius:5px;background:#fff6e4;color:#975708;font-size:12px;font-weight:650;white-space:nowrap}
 .mock .icon,#reset .icon{width:16px;height:16px}
+.mock.live,.read-banner{background:#eaf2ff;color:#1c529c;border-color:#b8d2fb}
+.read-banner{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 17px;margin-bottom:14px;border-radius:6px;font-size:13px}
+.read-banner a{margin-left:auto;text-decoration:underline}
+.config{display:grid;grid-template-columns:1fr 1fr;gap:var(--gap);align-items:start}
+.config .card{padding:22px}
+.config h2{margin-bottom:19px}
+.config h2 .icon{color:var(--blue)}
+.config label{font-weight:550;font-size:13px;display:grid;gap:7px;min-width:0}
+.config input,.config select{min-width:0;width:100%;font:inherit;background:white;color:var(--ink);border:1px solid #cbd6e6;border-radius:5px;padding:8px 10px;height:38px;font-weight:400}
+.config :disabled:not(fieldset){background:#f4f6f9;color:#77879e}
+.config fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px;margin:16px 0;border:none;padding:0;min-width:0}
+.config .wide{grid-column:1/-1}
+.config p,.absent{color:#52637a;font-size:13px;margin-top:8px}
+.absent{padding:18px}
+.config-actions{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0 0}
+#configStatus{margin:18px 0;background:#f1f6fe;padding:12px;color:#31557c;font-size:13px}
+.schema-table{overflow:auto}
+.schema-table :is(td,th){padding:6px 8px;font-size:12px}
+.statement,.statement pre{min-width:0;overflow:auto}
+.panel,.attendance .scroll{overflow:auto}
+.panel td{white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:1150px){.config{grid-template-columns:1fr}}
+@media(max-width:520px){.config fieldset{grid-template-columns:1fr}.config .card{padding:15px}}
 #reset{color:#4e5e74;border-left:1px solid var(--line);padding-left:18px}
 #reset:hover,#menu:hover,summary:hover{color:var(--blue)}
 main,.actions{width:100%;max-width:1500px;margin:0 auto;padding:0 var(--gutter)}

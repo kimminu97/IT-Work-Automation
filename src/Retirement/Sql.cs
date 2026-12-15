@@ -10,14 +10,19 @@ public sealed record SqlPlan(string Environment, string Database, string Version
 
 public sealed class SqlCatalog(string directory)
 {
-    private const string EnvironmentName = "Mock";
+    private const string ReadOnlyApproved = "5FC482E226048B92E50D7631BE406BFF85AB563237FEE531A5C8C8926FF9EDCA";
     private const string Database = "LocalDatabase";
     private const string Approved = "DA90DA6C9993D79C13128CBFE513C5C645C09496DEF60A91238448E745FB27D5";
 
     // Approval covers order, role, filename, table, binding names and every byte.
-    public SqlPlan Load(Target target)
+    public SqlPlan Load(Target target) => Load(target, false);
+    public SqlPlan LoadReadOnly(Target target) => Load(target, true);
+
+    private SqlPlan Load(Target target, bool readOnly)
     {
-        var manifest = new StringBuilder($"{EnvironmentName}|{Database}\n");
+        var environment = readOnly ? "MSSQL" : "Mock";
+        var role = readOnly ? "Preview" : "Write";
+        var manifest = new StringBuilder($"{environment}|{Database}\n");
 
         SqlStep LoadStep(string role, string file, string table, params string[] names)
         {
@@ -40,14 +45,14 @@ public sealed class SqlCatalog(string directory)
             LoadStep("Read", "SelectAccount.sql", "dbo.Accounts", "@UserId")
         ];
         SqlStep[] writes = [
-            LoadStep("Write", "UpdateEmployee.sql", "dbo.Personnel", "@EmpNo", "@RetireDate"),
-            LoadStep("Write", "DeleteAttendance.sql", "dbo.Attendance", "@EmpNo", "@RetireDate"),
-            LoadStep("Write", "UpdateAccount.sql", "dbo.Accounts", "@UserId")
+            LoadStep(role, "UpdateEmployee.sql", "dbo.Personnel", "@EmpNo", "@RetireDate"),
+            LoadStep(role, "DeleteAttendance.sql", "dbo.Attendance", "@EmpNo", "@RetireDate"),
+            LoadStep(role, "UpdateAccount.sql", "dbo.Accounts", "@UserId")
         ];
         var version = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifest.ToString())));
-        if (version != Approved)
+        if (version != (readOnly ? ReadOnlyApproved : Approved))
             throw new OperationError("승인되지 않은 SQL 내용 또는 구성입니다. 파일을 검토하세요.", 503);
-        return new(EnvironmentName, Database, version,
+        return new(environment, Database, version,
                    new(target.EmpNo, target.SqlDate(), target.UserId()), reads, writes);
     }
 }
