@@ -10,7 +10,7 @@ function profile({ target, data, status }) {
     ['매장명', esc(data.info?.store ?? '—')],
     ['인사 상태', hr?.Field025 === '01' ? badge('재직', 'green') : hr?.Field025 === '71' ? badge('퇴사', 'gray') : '확인 필요'],
     ['퇴사일', esc(format(hr?.Field026) || target.retireDate)],
-    ['IT 계정 ID', esc(target.userId)],
+    ['IT 계정 ID', esc(account?.Field085 ?? '—')],
     ['계정 사용 여부', account?.Field092 === 'Y' ? badge('사용', 'green') : account?.Field092 === 'N' ? badge('미사용','gray') : '확인 필요']
   ];
   return `<section class="card profile">
@@ -68,16 +68,34 @@ function details({ data, target, status }) {
     </section></div>`;
 }
 
+function sqlPanel({ sql, planned, status }) {
+  const values = sql.bindings;
+  const counts = [planned.hr, planned.days, planned.account];
+  const steps = (items, write) => items.map((step, i) => `
+    <section class="statement">
+      <h3>${i+1}. ${esc(step.file)} <span>${esc(step.table)}</span>
+        ${write ? `<strong class="${i === 1 ? 'risk' : ''}">${status === 'ready' ? '예상 ' + counts[i] + '건' : '실행 대상 아님'}</strong>` : ''}
+      </h3>
+      <div class="binding">${step.parameters.map(esc).join(' · ')}</div>
+      <pre>${esc(step.text)}</pre>
+    </section>`).join('');
+  return `<details class="card sql">
+    <summary>${icon('code')} SQL 미리보기 ${icon('down')}</summary>
+    <div class="sql-meta">
+      <b>${esc(sql.database)} · ${esc(sql.environment)} 모드</b> · Mock은 아래 T-SQL을 실행하지 않습니다.
+      <div>구성 SHA-256 <code>${esc(sql.version)}</code></div>
+    </div>
+    <div class="params"><span>@EmpNo <b>${esc(values.empNo)}</b></span><span>@RetireDate <b>${esc(values.retireDate)}</b></span>
+      <span>@UserId <b>${esc(values.userId)}</b></span><button id="copy" class="outline">${icon('copy')}변경 SQL 복사</button></div>
+    <details class="reads"><summary>조회 SQL 3개 ${icon('down')}</summary>${steps(sql.reads, false)}</details>
+    <div class="writes">${steps(sql.writes, true)}</div>
+  </details>`;
+}
+
 export function render(review, actual) {
-  const { target, status, sql } = review;
+  const { status } = review;
   if (status === 'missing') return '';
   return profile(review) +
     (actual || status === 'ready' ? counts(actual ?? review.planned, !!actual) : '') +
-    details(review) +
-    `<details class="card sql">
-      <summary>${icon('code')} SQL 미리보기 ${icon('down')}</summary>
-      <div class="params"><span>@EmpNo <b>${esc(target.empNo)}</b></span><span>@RetireDate <b>${esc(target.sqlDate)}</b></span>
-        <span>@UserId <b>${esc(target.userId)}</b></span><button id="copy" class="outline">${icon('copy')}SQL 복사</button></div>
-      <pre>${esc(sql)}</pre>
-    </details>`;
+    details(review) + sqlPanel(review);
 }

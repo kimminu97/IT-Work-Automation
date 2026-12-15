@@ -5,8 +5,8 @@ namespace OperationsLab.Retirement;
 
 public sealed record Target(string EmpNo, string RetireDate)
 {
-    public string UserId => "M" + EmpNo;
-    public string SqlDate => RetireDate.Replace("-", "");
+    public string UserId() => "M" + EmpNo;
+    public string SqlDate() => RetireDate.Replace("-", "");
 
     public void Validate()
     {
@@ -31,7 +31,9 @@ public sealed record Snapshot(Hr[] People, Attendance[] Days, Account[] Accounts
 
 public sealed record Counts(int Hr, int Days, int Account);
 public sealed record Review(Target Target, Snapshot Data, string Status, string Message,
-                            Counts Planned, Guid? Token, string Sql);
+                            Counts Planned, Guid? Token, SqlPlan Sql);
+public sealed record Approval(Target Target, Guid Token, string Version, bool Confirmed);
+public sealed record Permit(Guid Token);
 public sealed record Execution(Target Target, Guid Token, bool Confirmed);
 public sealed record Receipt(Counts Actual, Review Current);
 public sealed class OperationError(string message, int code = 409) : Exception(message)
@@ -52,4 +54,5 @@ public interface IRetirementSession
     int UpdateHr(Target target);
     int DeleteAttendance(Target target);
     int DisableAccount(Target target);
+    bool MatchesChanges(Target target, Snapshot approved);
 }

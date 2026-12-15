@@ -31,9 +31,9 @@ public sealed class MockStore : IRetirementStore
     {
         lock (gate)
         {
-            var draft = new Rows([.. rows.People], [.. rows.Days], [.. rows.Accounts]);
+            var draft = new Rows([.. rows.People], [.. rows.Days], [.. rows.Accounts]) { Original = rows };
             var result = work(draft);
-            rows = draft;
+            rows = draft with { Original = null };
             return result;
         }
     }
@@ -60,8 +60,21 @@ public sealed class MockStore : IRetirementStore
 
     private sealed record Rows(List<Hr> People, List<Attendance> Days, List<Account> Accounts) : IRetirementSession
     {
+        public Rows? Original { get; init; }
+
+        // Check the complete draft, including other employees and protected days.
+        public bool MatchesChanges(Target target, Snapshot approved)
+        {
+            if (Original is null) return false;
+            var expectedHr = new Hr(target.EmpNo, "71", target.SqlDate(), "");
+            var expectedAccount = new Account(target.UserId(), "", "N");
+            return People.SequenceEqual(Original.People.Select(p => p == approved.People.Single() ? expectedHr : p))
+                && Accounts.SequenceEqual(Original.Accounts.Select(a => a == approved.Accounts.Single() ? expectedAccount : a))
+                && Days.SequenceEqual(Original.Days.Where(day => !approved.Days.Contains(day)));
+        }
+
         private static bool IsAfter(Attendance row, Target t) =>
-            row.Field052 == t.EmpNo && string.CompareOrdinal(row.Field050, t.SqlDate) > 0;
+            row.Field052 == t.EmpNo && string.CompareOrdinal(row.Field050, t.SqlDate()) > 0;
 
         public Snapshot Read(Target target)
         {
@@ -69,7 +82,7 @@ public sealed class MockStore : IRetirementStore
             return new(
                 People.Where(p => p.Field002 == target.EmpNo).ToArray(),
                 Days.Where(d => IsAfter(d, target)).OrderByDescending(d => d.Field050, StringComparer.Ordinal).ToArray(),
-                Accounts.Where(a => a.Field085 == target.UserId).ToArray(),
+                Accounts.Where(a => a.Field085 == target.UserId()).ToArray(),
                 item == null ? null : new(item.Name, item.Store));
         }
 
@@ -79,7 +92,7 @@ public sealed class MockStore : IRetirementStore
             for (int i = 0; i < People.Count; i++)
             {
                 if (People[i].Field002 != target.EmpNo) continue;
-                People[i] = People[i] with { Field025 = "71", Field026 = target.SqlDate, Field029 = "" };
+                People[i] = People[i] with { Field025 = "71", Field026 = target.SqlDate(), Field029 = "" };
                 count++;
             }
             return count;
@@ -94,7 +107,7 @@ public sealed class MockStore : IRetirementStore
             int count = 0;
             for (int i = 0; i < Accounts.Count; i++)
             {
-                if (Accounts[i].Field085 != target.UserId) continue;
+                if (Accounts[i].Field085 != target.UserId()) continue;
                 Accounts[i] = Accounts[i] with { Field093 = "", Field092 = "N" };
                 count++;
             }

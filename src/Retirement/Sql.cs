@@ -1,45 +1,53 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace OperationsLab.Retirement;
 
-// Fixed templates for review only. No SQL executor is registered in Phase 1.
-public static class Sql
+public sealed record Bindings(string EmpNo, string RetireDate, string UserId);
+public sealed record SqlStep(string File, string Table, string[] Parameters, string Text, string Hash);
+public sealed record SqlPlan(string Environment, string Database, string Version, Bindings Bindings,
+                             SqlStep[] Reads, SqlStep[] Writes);
+
+public sealed class SqlCatalog(string directory)
 {
-    public const string ReadHr = """
-        SELECT Field025, Field026, Field029, *
-        FROM LocalDatabase.dbo.Personnel
-        WHERE Field002 = @EmpNo;
-        """;
+    private const string EnvironmentName = "Mock";
+    private const string Database = "LocalDatabase";
+    private const string Approved = "DA90DA6C9993D79C13128CBFE513C5C645C09496DEF60A91238448E745FB27D5";
 
-    public const string ReadAttendance = """
-        SELECT *
-        FROM LocalDatabase.dbo.Attendance
-        WHERE Field052 = @EmpNo
-          AND Field050 > @RetireDate
-        ORDER BY Field050 DESC;
-        """;
+    // Approval covers order, role, filename, table, binding names and every byte.
+    public SqlPlan Load(Target target)
+    {
+        var manifest = new StringBuilder($"{EnvironmentName}|{Database}\n");
 
-    public const string ReadAccount = """
-        SELECT Field093, Field092, *
-        FROM LocalDatabase.dbo.Accounts
-        WHERE Field085 = @UserId;
-        """;
+        SqlStep LoadStep(string role, string file, string table, params string[] names)
+        {
+            try
+            {
+                var bytes = File.ReadAllBytes(Path.Combine(directory, file));
+                var hash = Convert.ToHexString(SHA256.HashData(bytes));
+                manifest.Append($"{role}|{file}|{table}|{string.Join(',', names)}|{hash}\n");
+                return new(file, table, names, new UTF8Encoding(false, true).GetString(bytes), hash);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
+            {
+                throw new OperationError($"필수 SQL 파일을 읽을 수 없습니다. {file} 파일을 확인하세요.", 503);
+            }
+        }
 
-    public const string Changes = """
-        -- 1. 인사정보 변경
-        UPDATE LocalDatabase.dbo.Personnel
-        SET Field025 = '71',
-            Field026 = @RetireDate,
-            Field029 = ''
-        WHERE Field002 = @EmpNo;
-
-        -- 2. 근태기록 삭제
-        DELETE FROM LocalDatabase.dbo.Attendance
-        WHERE Field052 = @EmpNo
-          AND Field050 > @RetireDate;
-
-        -- 3. IT 계정 비활성화
-        UPDATE LocalDatabase.dbo.Accounts
-        SET Field093 = '',
-            Field092 = 'N'
-        WHERE Field085 = @UserId;
-        """;
+        SqlStep[] reads = [
+            LoadStep("Read", "SelectEmployee.sql", "dbo.Personnel", "@EmpNo"),
+            LoadStep("Read", "SelectAttendance.sql", "dbo.Attendance", "@EmpNo", "@RetireDate"),
+            LoadStep("Read", "SelectAccount.sql", "dbo.Accounts", "@UserId")
+        ];
+        SqlStep[] writes = [
+            LoadStep("Write", "UpdateEmployee.sql", "dbo.Personnel", "@EmpNo", "@RetireDate"),
+            LoadStep("Write", "DeleteAttendance.sql", "dbo.Attendance", "@EmpNo", "@RetireDate"),
+            LoadStep("Write", "UpdateAccount.sql", "dbo.Accounts", "@UserId")
+        ];
+        var version = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifest.ToString())));
+        if (version != Approved)
+            throw new OperationError("승인되지 않은 SQL 내용 또는 구성입니다. 파일을 검토하세요.", 503);
+        return new(EnvironmentName, Database, version,
+                   new(target.EmpNo, target.SqlDate(), target.UserId()), reads, writes);
+    }
 }

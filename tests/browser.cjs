@@ -1,4 +1,4 @@
-// Run against a disposable Phase 1 instance. This resets all in-memory fixtures.
+// Run against a disposable Phase 2 instance. This resets all in-memory fixtures.
 const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 const base = 'http://localhost:5186';
@@ -32,9 +32,21 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     await text('.profile','M9901001');
     assert.equal(await find('.attendance tbody tr').count(),5);
     assert.ok(await find('#execute').isDisabled());
-    await click('summary');
+    await click('.sql > summary');
     await text('.params','20260331');
-    const sql = await find('pre').innerText();
+    await text('.sql-meta','LocalDatabase');
+    await text('.sql-meta','Mock');
+    await text('.writes','예상 5건');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const source = file => fs.readFileSync(path.join(__dirname,'../src/Retirement/Sql',file),'utf8');
+    const files = ['UpdateEmployee.sql','DeleteAttendance.sql','UpdateAccount.sql'];
+    const reads = ['SelectEmployee.sql','SelectAttendance.sql','SelectAccount.sql'];
+    await click('.reads summary');
+    assert.deepEqual(await find('.reads pre').allTextContents(), reads.map(source));
+    assert.deepEqual(await find('.writes pre').allTextContents(), files.map(source));
+    assert.equal(await find('.sql [contenteditable]').count(),0);
+    const sql = files.map(source).join('\n');
     assert.match(sql,/Field052 = @EmpNo\s+AND Field050 > @RetireDate/);
     assert.match(sql,/WHERE Field002 = @EmpNo;/);
     assert.match(sql,/WHERE Field085 = @UserId;/);
@@ -43,6 +55,28 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     await click('#copy');
     assert.equal(await page.evaluate(()=>window.copied),sql);
     console.log('PASS  조회 및 SQL 파라미터·복사 내용');
+
+    const post = (name,data) => context.request.post(base+'/api/retirement/'+name,{data});
+    const target = {empNo:'9901001',retireDate:'2026-03-31'};
+    const preview = async () => (await post('preview',target)).json();
+    const initial = await preview();
+    assert.equal(await find('.sql-meta code').innerText(),initial.sql.version);
+    const bare = {target,token:initial.token,confirmed:true};
+    assert.equal((await post('execute',bare)).status(),409);
+    assert.equal((await post('execute',{target,confirmed:true})).status(),409);
+    assert.equal((await post('approve',{...bare,token:(await preview()).token,confirmed:false,version:initial.sql.version})).status(),400);
+    const approve = {...bare,token:(await preview()).token,version:initial.sql.version};
+    assert.equal((await post('approve',{...approve,version:'unapproved'})).status(),409);
+    const permit = await (await post('approve',{...approve,token:(await preview()).token})).json();
+    assert.ok(permit.token);
+    for (const extra of [{sql:'arbitrary text'}, {file:'Original.sql'}, {userId:'other'}, {planned:{days:0}}]) {
+      assert.equal((await post('preview',{...target,...extra})).status(),400);
+      assert.equal((await post('execute',{...bare,token:permit.token,...extra})).status(),400);
+    }
+    assert.equal((await post('execute',{...bare,token:permit.token,target:{...target,empNo:'9901002'}})).status(),409);
+    assert.deepEqual((await preview()).data,initial.data);
+    assert.equal((await context.request.get(base+'/Retirement/Sql/UpdateEmployee.sql')).status(),404);
+    console.log('PASS  승인 없는 API 실행 및 임의 SQL·파일·대상 변경 차단');
 
     await find('#checked').check();
     await find('#empNo').fill('9901002');

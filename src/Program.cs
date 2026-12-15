@@ -6,7 +6,14 @@ var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls("http://localhost:5186");
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 4096);
 builder.Services.ConfigureHttpJsonOptions(options =>
-    options.SerializerOptions.PropertyNamingPolicy = new ColumnNamingPolicy());
+{
+    var json = options.SerializerOptions;
+    json.PropertyNamingPolicy = new ColumnNamingPolicy();
+    json.UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow;
+    json.PropertyNameCaseInsensitive = false;
+    json.AllowDuplicateProperties = false;
+});
+builder.Services.AddSingleton(new SqlCatalog(Path.Combine(builder.Environment.ContentRootPath, "Retirement", "Sql")));
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<MockStore>();
 builder.Services.AddSingleton<IRetirementStore>(s => s.GetRequiredService<MockStore>());
@@ -37,6 +44,7 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 var retirement = app.MapGroup("/api/retirement");
 retirement.MapPost("/preview", (Target target, RetirementService service) => service.Preview(target));
+retirement.MapPost("/approve", (Approval request, RetirementService service) => service.Approve(request));
 retirement.MapPost("/execute", (Execution request, RetirementService service) => service.Execute(request));
 app.MapGet("/api/mock/scenarios", () => MockStore.Scenarios.Select(s => new { s.EmpNo, s.Label }));
 app.MapPost("/api/mock/reset", (MockStore db, RetirementService service) =>

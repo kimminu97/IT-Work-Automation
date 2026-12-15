@@ -5,4 +5,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <Content Include="Retirement/Sql/SelectEmployee.sql;Retirement/Sql/SelectAttendance.sql;Retirement/Sql/SelectAccount.sql;Retirement/Sql/UpdateEmployee.sql;Retirement/Sql/DeleteAttendance.sql;Retirement/Sql/UpdateAccount.sql"
+             CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
+  </ItemGroup>
 </Project>

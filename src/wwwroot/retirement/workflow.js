@@ -93,7 +93,11 @@ execute.onclick = () => {
     <p>인사정보를 변경하고 IT 계정을 비활성화합니다. Mock 데이터에만 적용됩니다.</p>`,
     '퇴사 처리 실행', () => run(async () => {
       if (review?.token !== token || !check.checked) return;
-      const receipt = await api('retirement/execute', { target: target(), token, confirmed: true });
+      const input = target();
+      const approval = await api('retirement/approve', {
+        target: input, token, version: review.sql.version, confirmed: true
+      });
+      const receipt = await api('retirement/execute', { target: input, token: approval.token, confirmed: true });
       display(receipt.current, receipt.actual);
       window.scrollTo(0, 0);
     }));
@@ -116,14 +120,19 @@ $('#reset').onclick = () => modal('Mock 데이터 초기화', '<p>모든 가상 
 
 $('#results').onclick = async event => {
   if (!event.target.closest('#copy')) return;
+  const text = review.sql.writes.map(step => step.text).join('\n');
   try {
-    await navigator.clipboard.writeText(review.sql);
+    await navigator.clipboard.writeText(text);
     toast('SQL을 복사했습니다.');
   } catch {
-    const range = document.createRange();
-    range.selectNodeContents($('.sql pre'));
-    getSelection().removeAllRanges();
-    getSelection().addRange(range);
+    const fallback = document.createElement('textarea');
+    fallback.readOnly = true;
+    fallback.value = text;
+    fallback.className = 'copy-fallback';
+    $('.sql textarea')?.remove();
+    $('.params').after(fallback);
+    fallback.focus();
+    fallback.select();
     toast('선택한 SQL을 Ctrl+C로 복사하세요.');
   }
 };

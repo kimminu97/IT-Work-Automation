@@ -3,7 +3,9 @@ using OperationsLab.Mock;
 
 var store = new MockStore();
 var clock = new TestClock();
-var service = new RetirementService(store, clock);
+var directory = Path.Combine(AppContext.BaseDirectory, "Retirement", "Sql");
+var catalog = new SqlCatalog(directory);
+var service = new RetirementService(store, clock, catalog);
 var normal = new Target("9901001", "2026-03-31");
 int passed = 0;
 
@@ -25,7 +27,9 @@ void Denied(Action task, string contains)
     throw new Exception("Unexpected success");
 }
 Snapshot All(string id = "9901001") => store.Transaction(db => db.Read(new(id, "0001-01-01")));
-Execution Request(Review review) => new(review.Target, review.Token!.Value, true);
+Approval Confirm(Review review) => new(review.Target, review.Token!.Value, review.Sql.Version, true);
+Execution Request(Review review, RetirementService? owner = null) =>
+    new(review.Target, (owner ?? service).Approve(Confirm(review)).Token, true);
 Receipt Run(Target t) => service.Execute(Request(service.Preview(t)));
 
 Test("정상 처리와 재조회 검증", () =>
@@ -103,9 +107,9 @@ Test("조회 후 근태 원본 변경 감지", () =>
 });
 Test("실제 삭제 건수 불일치 시 전체 롤백", () =>
 {
-    var faulty = new RetirementService(new FaultyStore(store),clock);
+    var faulty = new RetirementService(new FaultyStore(store, "count"),clock,catalog);
     var before = All();
-    Denied(() => faulty.Execute(Request(faulty.Preview(normal))), "전체 롤백");
+    Denied(() => faulty.Execute(Request(faulty.Preview(normal), faulty)), "전체 롤백");
     Assert(before.Matches(All()));
 });
 Test("입력 검증", () =>
@@ -119,7 +123,7 @@ Test("입력 검증", () =>
 Test("선행 0을 유지하고 80건 삭제", () =>
 {
     var plan = service.Preview(normal with { EmpNo = "0001009" });
-    Assert(plan.Target.UserId == "M0001009" && plan.Target.SqlDate == "20260331");
+    Assert(plan.Target.UserId() == "M0001009" && plan.Target.SqlDate() == "20260331");
     Assert(service.Execute(Request(plan)).Actual.Days == 80);
 });
 Test("만료 및 초기화 후 이전 조회 무효", () =>
@@ -144,6 +148,133 @@ Test("두 탭의 동시 실행 중 한 번만 성공", () =>
     });
     Assert(committed == 1);
 });
+Snapshot[] Everyone() => MockStore.Scenarios.Select(s => All(s.EmpNo)).ToArray();
+void Unchanged(Snapshot[] before) =>
+    Assert(before.Zip(Everyone()).All(pair => pair.First.Matches(pair.Second)));
+
+Test("빌드 출력의 6개 파일과 미리보기 원문 일치", () =>
+{
+    var sql = service.Preview(normal).Sql;
+    var steps = sql.Reads.Concat(sql.Writes).ToArray();
+    Assert(Directory.GetFiles(directory,"*.sql").Length == 6);
+    Assert(steps.Select(s => s.File).SequenceEqual(["SelectEmployee.sql","SelectAttendance.sql","SelectAccount.sql",
+        "UpdateEmployee.sql","DeleteAttendance.sql","UpdateAccount.sql"]));
+    foreach (var step in steps)
+        Assert(step.Text == File.ReadAllText(Path.Combine(directory,step.File)));
+});
+Test("Original.sql의 모든 문장과 정확히 일치", () =>
+{
+    var reference = File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"Reference","Original.sql")).Trim();
+    var sql = catalog.Load(normal);
+    var statements = sql.Reads.Zip(sql.Writes).SelectMany(pair => new[]{pair.First, pair.Second});
+    Assert(string.Join("\n\n",statements.Select(s => s.Text.TrimEnd())) == reference);
+});
+Test("선행 0 포함 파라미터와 SQL 본문 분리", () =>
+{
+    var t = new Target("0001009", "2028-02-29");
+    var plan = service.Preview(t).Sql;
+    var other = catalog.Load(normal);
+    Assert(plan.Bindings == new Bindings("0001009","20280229","M0001009"));
+    Assert(plan.Version == other.Version);
+    foreach (var (a,b) in plan.Reads.Concat(plan.Writes).Zip(other.Reads.Concat(other.Writes)))
+    {
+        Assert(a.Text == b.Text && !a.Text.Contains(t.EmpNo) && !a.Text.Contains(t.SqlDate()));
+        Assert(a.Parameters.All(name => a.Text.Contains(name)));
+    }
+});
+Test("최종 확인 없는 실행·버전 변조·조회 토큰 직접 실행 차단", () =>
+{
+    var before = Everyone();
+    var review = service.Preview(normal);
+    Denied(() => service.Approve(Confirm(review) with { Confirmed = false }),"확인");
+    Denied(() => service.Execute(new(normal, review.Token!.Value, true)), "유효하지");
+    Denied(() => service.Approve(Confirm(service.Preview(normal)) with { Version = "unknown" }), "버전");
+    var ready = service.Preview(normal);
+    var approved = Request(ready);
+    Denied(() => service.Approve(Confirm(ready)), "유효하지");
+    Denied(() => service.Execute(approved with { Confirmed = false }), "확인");
+    Unchanged(before);
+});
+Test("승인 이전 대상 변경 시 거부", () =>
+{
+    var review = service.Preview(normal);
+    store.Transaction(db => db.DeleteAttendance(normal));
+    var before = Everyone();
+    Denied(() => service.Approve(Confirm(review)), "데이터가 변경");
+    Unchanged(before);
+});
+
+foreach (var fault in new[]{"hr","days","account","wrongRows","extra"})
+{
+    Test($"단계 오류 또는 변경 대상 불일치 시 모든 행 복원 ({fault})", () =>
+    {
+        var faulty = new RetirementService(new FaultyStore(store,fault),clock,catalog);
+        var request = Request(faulty.Preview(normal),faulty);
+        var before = Everyone();
+        Denied(() => faulty.Execute(request),fault is "wrongRows" or "extra" ? "전체 롤백" : "강제 오류");
+        Unchanged(before);
+    });
+}
+
+void InSqlCopy(Action<string, RetirementService> test)
+{
+    var temp = Directory.CreateTempSubdirectory("lab-sql-");
+    try
+    {
+        foreach (var file in Directory.GetFiles(directory,"*.sql"))
+            File.Copy(file,Path.Combine(temp.FullName,Path.GetFileName(file)));
+        test(temp.FullName, new RetirementService(store,clock,new SqlCatalog(temp.FullName)));
+    }
+    finally { temp.Delete(true); }
+}
+
+Test("승인 후 파일 누락 시 실행 차단 (6개 각각)", () => InSqlCopy((dir,svc) =>
+{
+    var before = Everyone();
+    foreach (var file in Directory.GetFiles(dir,"*.sql"))
+    {
+        var req = Request(svc.Preview(normal),svc);
+        File.Move(file,file+".absent");
+        Denied(() => svc.Execute(req),"읽을 수 없습니다");
+        Denied(() => svc.Preview(normal),"읽을 수 없습니다");
+        File.Move(file+".absent",file);
+        Denied(() => svc.Execute(req), "유효하지");
+    }
+    Unchanged(before);
+}));
+Test("조회 후 읽기 SQL 변경 시 승인 거부", () => InSqlCopy((dir,svc) =>
+{
+    var before = Everyone();
+    var approval = Confirm(svc.Preview(normal));
+    File.AppendAllText(Path.Combine(dir,"SelectAccount.sql")," ");
+    Denied(() => svc.Approve(approval),"승인되지");
+    Unchanged(before);
+}));
+Test("승인 이후 SQL 변조와 신규 조회 모두 거부", () => InSqlCopy((dir,svc) =>
+{
+    var before = Everyone();
+    var req = Request(svc.Preview(normal),svc);
+    var file = Path.Combine(dir,"DeleteAttendance.sql");
+    var bytes = File.ReadAllBytes(file);
+    File.AppendAllText(file,"-- invalidated");
+    Denied(() => svc.Execute(req),"승인되지");
+    Denied(() => svc.Preview(normal),"승인되지");
+    File.WriteAllBytes(file,bytes);
+    Denied(() => svc.Execute(req),"유효하지");
+    Unchanged(before);
+}));
+Test("SQL 파일 간 내용 교체 차단", () => InSqlCopy((dir,svc) =>
+{
+    var req = Request(svc.Preview(normal),svc);
+    var before = Everyone();
+    var a = Path.Combine(dir,"UpdateEmployee.sql");
+    var b = Path.Combine(dir,"UpdateAccount.sql");
+    var bytes = File.ReadAllBytes(a);
+    File.Copy(b,a,true);
+    File.WriteAllBytes(b,bytes);
+    Denied(() => svc.Execute(req),"승인되지");
+    Unchanged(before);
+}));
 Console.WriteLine($"{passed} tests passed");
 
 sealed class TestClock : TimeProvider
@@ -152,16 +283,25 @@ sealed class TestClock : TimeProvider
     public override DateTimeOffset GetUtcNow() => Now;
 }
 
-sealed class FaultyStore(IRetirementStore store) : IRetirementStore
+sealed class FaultyStore(IRetirementStore store, string fault) : IRetirementStore
 {
     public T Transaction<T>(Func<IRetirementSession,T> work) =>
-        store.Transaction(db => work(new WrongCount(db)));
+        store.Transaction(db => work(new Fault(db, fault)));
 
-    private sealed class WrongCount(IRetirementSession db) : IRetirementSession
+    private sealed class Fault(IRetirementSession db, string fault) : IRetirementSession
     {
         public Snapshot Read(Target t) => db.Read(t);
-        public int UpdateHr(Target t) => db.UpdateHr(t);
-        public int DeleteAttendance(Target t) => db.DeleteAttendance(t) + 1;
-        public int DisableAccount(Target t) => db.DisableAccount(t);
+        public bool MatchesChanges(Target t, Snapshot approved) => db.MatchesChanges(t, approved);
+        private int Check(string stage, int count) =>
+            fault == stage ? throw new OperationError("강제 오류") : count;
+        public int UpdateHr(Target t) => Check("hr", db.UpdateHr(t));
+        public int DeleteAttendance(Target t)
+        {
+            if (fault == "wrongRows") return db.DeleteAttendance(t with { EmpNo = "9901003" });
+            var count = db.DeleteAttendance(t);
+            if (fault == "extra") db.DeleteAttendance(t with { EmpNo = "9901003" });
+            return Check("days", count) + (fault == "count" ? 1 : 0);
+        }
+        public int DisableAccount(Target t) => Check("account", db.DisableAccount(t));
     }
 }
