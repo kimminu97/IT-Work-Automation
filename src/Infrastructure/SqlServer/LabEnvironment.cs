@@ -3,7 +3,7 @@ using OperationsLab.Retirement;
 
 namespace OperationsLab.Infrastructure.SqlServer;
 
-// Requests that access this process-local configuration are serialized in Program.cs.
+// Requests that access this session-local configuration are serialized in Program.cs.
 public sealed class LabEnvironment(RetirementService mock, ISqlConnectionFactory factory,
     Checks checks, RetirementRepository repository)
 {
@@ -29,6 +29,8 @@ public sealed class LabEnvironment(RetirementService mock, ISqlConnectionFactory
         mock.Invalidate();
         ClearConnection();
     }
+
+    public void Disconnect() => Apply(new SaveSettings { Settings = new() });
 
     private void ClearConnection()
     {

@@ -20,10 +20,11 @@
       <hr>
       <button disabled><i data-icon="history"></i>작업 이력<small>준비 중</small></button>
       <a href="#settings" data-page="settings"><i data-icon="settings"></i>환경 설정</a>
+      <a href="#users" data-page="users" hidden><i data-icon="users"></i>사용자 관리</a>
     </nav>
     <div class="aside-end">
       <button id="help"><i data-icon="help"></i>사용 가이드</button>
-      <span>IT Operations Lab <b>Phase 3-1</b></span>
+      <span>IT Operations Lab <b>Phase 3-2</b></span>
     </div>
   </aside>
   <button id="shade" aria-label="메뉴 닫기"></button>
@@ -33,12 +34,18 @@
       <div class="crumb"><span id="parent">인사·근태 관리<i data-icon="right"></i></span><strong id="current">IT 퇴사자 처리</strong></div>
       <span class="mock">환경 확인 중</span>
       <button id="reset"><i data-icon="refresh"></i>Mock 데이터 초기화</button>
+      <details id="account"><summary><span id="who">내 계정</span><i data-icon="down"></i></summary>
+        <div class="card"><strong id="accountName"></strong><span id="connectionState"></span>
+        <button id="disconnect">DB 연결 해제</button><button id="changePassword">프로그램 비밀번호 변경</button>
+        <button id="logout">로그아웃</button></div>
+      </details>
     </header>
     <main>
       <section id="dashboard" hidden>
         <h1>대시보드</h1>
         <a class="card shortcut" href="#retirement"><i data-icon="users"></i><div><small>인사·근태 관리</small><h2>IT 퇴사자 처리</h2></div><i data-icon="right"></i></a>
       </section>
+      <section id="users" hidden></section>
       <section id="settings" hidden></section>
       <section id="retirement">
         <div class="title">

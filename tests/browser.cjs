@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const base = 'http://localhost:5186';
 const browserName = process.env.BROWSER_CHANNEL || 'chrome';
 
-(async () => {
+require('./server.cjs')(async ({password}) => {
   const browser = await chromium.launch({channel:browserName});
   const context = await browser.newContext({viewport:{width:1440,height:900}, locale:'ko-KR'});
   const page = await context.newPage();
@@ -20,14 +20,19 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     await page.waitForFunction(id => document.querySelector('#empNo').value === id &&
       !document.querySelector('#scenarios').disabled, id);
   };
-  const reset = () => context.request.post(base+'/api/mock/reset',{data:{}});
-  let switched = false;
-  const confirm = async () => {
-    await find('#checked').check();
-    await click('#execute');
-    await click('dialog .danger');
-  };
   try {
+    await page.goto(base);
+    await find('#loginId').fill('fixture');
+    await find('#password').fill(password);
+    await click('form button');
+    await text('.profile','M9901001');
+    const headers = {'X-CSRF':(await (await context.request.get(base+'/api/auth/csrf')).json()).token};
+    const reset = () => context.request.post(base+'/api/mock/reset',{headers,data:{}});
+    const confirm = async () => {
+      await find('#checked').check();
+      await click('#execute');
+      await click('dialog .danger');
+    };
     assert.equal((await (await context.request.get(base+'/api/settings')).json()).settings.mode,'Mock');
     assert.equal((await reset()).status(),200);
     await page.goto(base);
@@ -58,7 +63,7 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     assert.equal(await page.evaluate(()=>window.copied),sql);
     console.log('PASS  조회 및 SQL 파라미터·복사 내용');
 
-    const post = (name,data) => context.request.post(base+'/api/retirement/'+name,{data});
+    const post = (name,data) => context.request.post(base+'/api/retirement/'+name,{headers,data});
     const target = {empNo:'9901001',retireDate:'2026-03-31'};
     const preview = async () => (await post('preview',target)).json();
     const initial = await preview();
@@ -160,7 +165,7 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     await click('[data-page=settings]');
     await text('#targetDatabase','LocalDatabase');
     assert.equal(await find('input[name=database]').count(),0);
-    const injected = await context.request.post(base+'/api/settings',{data:{settings:{mode:'Mock',database:'other'}}});
+    const injected = await context.request.post(base+'/api/settings',{headers,data:{settings:{mode:'Mock',database:'other'}}});
     assert.equal(injected.status(),400);
     await find('select[name=mode]').selectOption('MSSQL');
     await find('input[name=server]').fill('invalid.example');
@@ -168,7 +173,6 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     await find('input[name=login]').fill('test-user');
     const sentinel = require('node:crypto').randomUUID();
     await find('#dbPassword').fill(sentinel);
-    switched = true;
     await click('#apply');
     await text('.mock','MSSQL');
     assert.equal(await find('#dbPassword').inputValue(),'');
@@ -223,10 +227,37 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     assert.equal((await post('execute',{...bare,token:approved.token})).status(),409);
     assert.deepEqual((await preview()).data,initial.data);
     console.log('PASS  환경 전환 후 이전 승인 무효화');
+    const peer = await context.newPage();
+    await peer.goto(base);
+    await peer.locator('.profile').waitFor();
+    await click('#releaseDb');
+    await text('#configStatus','해제하고');
+    await peer.locator('.profile').waitFor({state:'detached'});
+    await peer.close();
+    await click('[data-page=users]');
+    await text('.activity','로그인');
+    await click('#addUser');
+    await find('dialog input[name=loginId]').fill('browserUser');
+    await find('dialog input[name=display]').fill('테스트 사용자');
+    await find('dialog input[name=password]').fill(require('node:crypto').randomUUID());
+    await click('dialog form button');
+    await text('.roster','테스트 사용자');
+    await click('[data-edit="1"]');
+    await find('dialog input[name=display]').fill('테스트 이름 변경');
+    await find('dialog input[name=enabled]').uncheck();
+    await click('dialog form button');
+    await text('.roster','중지');
+    await text('.roster','테스트 이름 변경');
+    await click('#account summary');
+    await click('#disconnect');
+    await page.waitForFunction(()=>!document.querySelector('#account').open);
+    await click('#account summary');
+    await click('#logout');
+    await find('#loginId').waitFor();
+    assert.equal((await context.request.get(base+'/api/settings')).status(),401);
+    console.log('PASS 탭 동기화·사용자 등록·수정·활동 이력·해제·로그아웃');
     assert.deepEqual(errors,[]);
   } finally {
-    if (switched) await context.request.post(base+'/api/settings',{data:{settings:{mode:'Mock'}}});
-    if ((await (await context.request.get(base+'/api/settings')).json()).settings.mode === 'Mock') await reset();
     await browser.close();
   }
-})().catch(error=>{console.error(error); process.exitCode=1;});
+}).catch(error=>{console.error(error); process.exitCode=1;});

@@ -53,10 +53,17 @@ export function modal(title, body, action, onConfirm) {
 
 let revision;
 export function setRevision(value) { revision = value; }
+let csrf;
+export async function prepareSession() {
+  const data = await api('auth/csrf');
+  if (!data.signedIn) { location.replace('/login.html'); throw new Error('로그인이 필요합니다.'); }
+  csrf = data.token;
+}
 export async function api(path, body) {
   const response = await fetch('/api/' + path, body ? {
-    method:'POST', headers:{'Content-Type':'application/json',...(revision ? {'X-Lab-Revision':revision} : {})}, body:JSON.stringify(body)
+    method:'POST', headers:{'Content-Type':'application/json','X-CSRF':csrf,...(revision && !/^(users|auth|settings\/disconnect)/.test(path) ? {'X-Lab-Revision':revision} : {})}, body:JSON.stringify(body)
   } : {});
+  if (response.status === 401) location.replace('/login.html');
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) throw new Error(data?.error || '요청을 처리할 수 없습니다. 입력값과 서버 상태를 확인하세요.');
   return data;

@@ -31,6 +31,13 @@ if ($Package) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Package).Path)
     try {
+        $blocked = @($archive.Entries | Where-Object { $_.FullName -match '(^|[\\/])(users\.json.*|security\.jsonl.*|users\.lock|appsettings.*\.json|tests|\.local|Original\.sql|OperationsLab\.Tests.*)$' })
+        if ($blocked.Count) { throw 'Unexpected account, test or configuration files' }
+        foreach ($asset in 'login.html','login.js','accounts.js','app.js','settings.js','ui.js','index.html','style.css') {
+            if (!($archive.Entries | Where-Object { $_.FullName.Replace('\','/') -eq "release/wwwroot/$asset" })) {
+                throw "Missing asset - $asset"
+            }
+        }
         $entries = @($archive.Entries | Where-Object { $_.Name -like '*.sql' })
         if ($entries.Count -ne 8) { throw 'Unexpected SQL files in ZIP' }
         foreach ($lib in $libs) {

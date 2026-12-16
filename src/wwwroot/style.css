@@ -272,3 +272,26 @@ dialog li+li{margin-top:6px}
   .params{display:grid;gap:6px}
   #copy{margin:0}
 }
+.signin{display:grid;min-height:100vh;place-items:center;background:var(--navy)}
+.signin main{width:min(430px,95vw);padding:20px;margin:0}
+.signin .brand{color:white;padding:0}
+.account-form{display:grid;gap:16px;padding:24px}
+.account-form label{display:grid;gap:6px;font-weight:600}
+.account-form label:has([type=checkbox]){display:flex;align-items:center}
+.account-form p,#users>p,#connectionState{color:var(--muted)}
+.account-form [role=alert]{color:var(--red)}
+.account-form [role=alert]:empty{display:none}
+.account-form .primary{justify-content:center}
+#account{position:relative}
+#account summary{gap:3px;color:var(--blue)}
+#account summary:before{display:none}
+#who{max-width:100px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+#account .card{position:absolute;top:34px;right:0;width:224px;display:grid;gap:14px;padding:18px;z-index:4;box-shadow:0 10px 25px #11234422;overflow-wrap:anywhere}
+#account button:hover{color:var(--blue)}
+.roster,.activity{margin:18px 0;overflow:auto}
+.roster>div{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:14px;border-bottom:1px solid var(--line)}
+.roster strong{margin-right:auto;overflow-wrap:anywhere}
+@media(max-width:900px){.crumb{display:none}}
+@media(max-width:520px){#who{max-width:54px}header{gap:6px;padding:0 9px}#reset .icon,.mock .icon{display:none}#reset{padding-left:5px}.mock{padding:4px}}
+#account summary{padding:0;font-size:13px}
+.account-form input:not([type=checkbox]){border:1px solid #cbd6e6;border-radius:5px;padding:9px;width:100%;min-width:0}

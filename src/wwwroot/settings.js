@@ -7,7 +7,7 @@ panel.innerHTML = `
   <div class="title"><h1>환경 설정</h1><a class="outline" href="#retirement">IT 퇴사자 처리 ${icon('right')}</a></div>
   <div class="config">
     <form class="card" id="connection" autocomplete="off">
-      <h2>${icon('db')} 데이터베이스 연결</h2>
+      <h2>${icon('db')} SQL Server 연결 · 프로그램 계정과 별도</h2>
       <label>실행 환경<select name="mode"><option value="Mock">Mock · 가상 데이터</option><option value="MSSQL">MSSQL · 조회 전용</option></select></label>
       <fieldset id="dbFields" disabled>
         <label class="wide">SQL Server 주소<input name="server" required placeholder="인스턴스와 포트는 아래에 별도 입력"></label>
@@ -21,8 +21,8 @@ panel.innerHTML = `
         <label>명령 제한 시간 (초)<input name="commandTimeout" type="number" required min="1" max="3600"></label>
       </fieldset>
       <p id="authHelp"></p>
-      <p>설정은 서버 메모리에서만 유지됩니다. 적용 시 모든 탭의 기존 조회와 승인이 무효화됩니다.</p>
-      <div class="config-actions"><button class="primary" id="apply">설정 적용</button></div>
+      <p>설정은 서버 메모리에서만 유지됩니다. 적용 시 이 로그인 세션 내 모든 탭의 기존 조회와 승인이 무효화됩니다.</p>
+      <div class="config-actions"><button class="primary" id="apply">설정 적용</button><button type="button" class="outline" id="releaseDb">DB 연결 해제</button></div>
     </form>
     <section class="card">
       <h2>${icon('panel')} 연결 및 스키마 확인</h2>
@@ -38,6 +38,7 @@ const password = $('#dbPassword');
 const notice = $('#configStatus');
 let state;
 let busy = false;
+let updateId = 0;
 let dirty = false;
 
 function controls() {
@@ -63,6 +64,7 @@ function show(data, initial = false) {
   password.value = '';
   dirty = false;
   const live = s.mode === 'MSSQL';
+  $('#connectionState').textContent = live ? data.schema ? 'MSSQL · 조회 준비 완료' : data.test ? 'MSSQL · 연결 확인됨' : 'MSSQL · 연결 미확인' : 'Mock · DB 연결 없음';
   $('.mock').innerHTML = live ? icon('db') + 'MSSQL · 조회 전용' : icon('flask') + 'Mock 모드';
   $('.mock').classList.toggle('live',live);
   start(s.mode,initial);
@@ -91,20 +93,29 @@ form.oninput = event => {
 };
 
 async function submit(path, body, success) {
+  const current = ++updateId;
   busy = true;
   controls();
   notice.textContent = '처리 중…';
   try {
-    show(await api(path, body));
+    const result = await api(path, body);
+    if (current !== updateId) return;
+    show(result);
     notice.textContent = success;
   } catch (error) {
-    try { show(await api('settings')); } catch { state = null; }
+    if (current !== updateId) return;
+    try {
+      const latest = await api('settings');
+      if (current === updateId) show(latest);
+    } catch { state = null; }
     notice.textContent = error.message;
   } finally {
-    password.value = '';
-    busy = false;
-    controls();
-    channel.postMessage('refresh');
+    if (current === updateId) {
+      password.value = '';
+      busy = false;
+      controls();
+      channel.postMessage('refresh');
+    }
   }
 }
 
@@ -123,6 +134,11 @@ form.onsubmit = event => {
   const body = {settings, password:password.value};
   password.value = '';
   submit('settings',body,'설정을 적용했습니다.');
+};
+$('#releaseDb').onclick = $('#disconnect').onclick = () => {
+  $('#account').open = false;
+  $('dialog').close();
+  submit('settings/disconnect',{},'DB 접속 정보를 해제하고 Mock으로 전환했습니다.');
 };
 $('#testConnection').onclick = () => submit('settings/test',{},'연결 성공 · 스키마 확인을 진행하세요.');
 $('#checkSchema').onclick = () => submit('settings/schema',{},'스키마 확인 완료 · 사원번호와 퇴사일을 조회하세요.');

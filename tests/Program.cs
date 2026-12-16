@@ -1,6 +1,16 @@
+using Account = OperationsLab.Retirement.Account;
+using OperationsLab.Security;
+using Microsoft.Extensions.DependencyInjection;
 using OperationsLab.Retirement;
 using OperationsLab.Mock;
 using OperationsLab.Infrastructure.SqlServer;
+
+if (args is ["fixture", var path])
+{
+    using var accounts = new OperationsLab.Security.Accounts(path);
+    accounts.Create("fixture", "관리 담당", Console.ReadLine()!, true, true);
+    return;
+}
 
 var store = new MockStore();
 var clock = new TestClock();
@@ -471,6 +481,68 @@ Test("Phase 3 변경문 3개 개별 SHA-256 유지", () =>
         "B2592074AD77251777687DAFDB6799D1D46534CF120920048A9FB45B47637120",
         "BC1E0028E5795C27A9E87C5FE990AD3EC395D79A0BE6630452681E4CC2046AB8",
         "A0AF9D8D19AC703DF2E72AE7773D26AFB65588438D4E941088AFF6B3066216DE"]));
+});
+Test("연결 해제 시 연결·스키마·설정 버전 초기화", () =>
+{
+    var fake = new FakeSql();
+    var lab = Connected(fake);
+    var revision = lab.Revision;
+    lab.Disconnect();
+    Assert(lab.IsMock && lab.Revision != revision);
+    var status = System.Text.Json.JsonSerializer.SerializeToElement(lab.Status());
+    Assert(status.GetProperty("test").ToString() == "" && status.GetProperty("schema").ToString() == "");
+    var count = fake.Opens;
+    Denied(() => lab.TestAsync(default).GetAwaiter().GetResult(), "먼저 적용");
+    Assert(fake.Opens == count);
+});
+Test("세션 유효기간·DB 비활동 유지·동시 종료 대기·중지 시 정리", () =>
+{
+    var path = Directory.CreateTempSubdirectory("lab-user-");
+    try
+    {
+        using var users = new Accounts(path.FullName);
+        var password = Guid.NewGuid().ToString();
+        var user = users.Create("one", "One", password, true, true);
+        var other = users.Create("two", "Two", password, false);
+        Assert(user.Hash != other.Hash && users.Verify("two", password) == other);
+        var timer = new TestClock();
+        using var services = new ServiceCollection().AddSingleton<TimeProvider>(timer).AddSingleton(catalog)
+            .AddSingleton<ISqlConnectionFactory>(new FakeSql()).AddSingleton(checks)
+            .AddSingleton<RetirementRepository>().BuildServiceProvider();
+        using var sessions = new Sessions(users, services, timer);
+        var a = sessions.Start(user);
+        var b = sessions.Start(other);
+        var c = sessions.Start(other);
+        foreach (var session in new[] {a,b,c})
+            session.Lab.Apply(new SaveSettings { Settings = settings with { Auth="Sql", Login="fixture" }, Password=password });
+        timer.Now = timer.Now.AddHours(7);
+        Assert(sessions.Current(a) != null && !a.Lab.IsMock);
+        a.Lab.Gate.Wait();
+        var ending = sessions.End(a);
+        Assert(!ending.IsCompleted && sessions.Current(a) == null);
+        a.Lab.Gate.Release();
+        ending.GetAwaiter().GetResult();
+        Assert(a.Lab.IsMock && !b.Lab.IsMock);
+        sessions.Revoke(users.Update(other.Id,enabled:false),a).GetAwaiter().GetResult();
+        Assert(b.Lab.IsMock && c.Lab.IsMock && sessions.Current(b) == null);
+        var last = sessions.Start(user);
+        timer.Now = timer.Now.AddHours(8);
+        Assert(sessions.Current(last) == null);
+    }
+    finally { path.Delete(true); }
+});
+Test("활동 로그 크기 및 최근 100건 제한", () =>
+{
+    var path = Directory.CreateTempSubdirectory("lab-audit-");
+    try
+    {
+        var audit = new Audit(path.FullName);
+        for (int i=0; i<110; i++) audit.Write(null, new string('a', 22000), true);
+        Assert(path.GetFiles().Length == 2 && path.GetFiles().All(f => f.Length <= 1048576));
+        for (int i=0; i<105; i++) audit.Write(null, "login", true);
+        Assert(audit.Recent().Length == 100);
+    }
+    finally { path.Delete(true); }
 });
 Console.WriteLine($"{passed} tests passed");
 

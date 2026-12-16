@@ -24,6 +24,9 @@ artifacts/
 *.csv
 *.xlsx
 *.dump
+users.json*
+users.lock
+security.jsonl*
 
 *.sql
 sqltest/

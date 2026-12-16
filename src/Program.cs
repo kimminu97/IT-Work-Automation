@@ -1,8 +1,36 @@
+using OperationsLab.Security;
 using System.Text.Json;
 using OperationsLab.Mock;
 using OperationsLab.Retirement;
 using OperationsLab.Infrastructure.SqlServer;
 
+var local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+if (string.IsNullOrEmpty(local) || !Path.IsPathFullyQualified(local)) return 1;
+var directory = Path.Combine(local, "ITOperationsLab");
+Accounts users;
+var audit = new Audit(directory);
+try
+{
+    users = new Accounts(directory);
+    if (args is ["--init-admin"])
+    {
+        using (users)
+        {
+            users.Initialize();
+            audit.Write(null, "initialize", true, users.Read().Single().Id);
+            Console.WriteLine("최초 관리자 등록 완료");
+        }
+        return 0;
+    }
+    _ = users.Read();
+}
+catch (OperationError error) { Console.Error.WriteLine(error.Message); return 1; }
+catch
+{
+    Console.Error.WriteLine("계정 저장소와 실행 중인 서버를 확인하세요. 최초 등록은 --init-admin 명령으로만 가능합니다.");
+    return 1;
+}
+using var lease = users;
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls("http://localhost:5186");
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 4096);
@@ -16,22 +44,23 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 });
 builder.Services.AddSingleton(new SqlCatalog(Path.Combine(builder.Environment.ContentRootPath, "Retirement", "Sql")));
 builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddSingleton<MockStore>();
-builder.Services.AddSingleton<IRetirementStore>(s => s.GetRequiredService<MockStore>());
-builder.Services.AddSingleton<RetirementService>();
+builder.Services.AddSingleton(users);
+builder.Services.AddSingleton(audit);
+builder.Services.AddAccess();
 builder.Services.AddSingleton<ISqlConnectionFactory, ConnectionFactory>();
 builder.Services.AddSingleton(new Checks(Path.Combine(builder.Environment.ContentRootPath, "Infrastructure", "SqlServer")));
 builder.Services.AddSingleton<RetirementRepository>();
-builder.Services.AddSingleton<LabEnvironment>();
+
 builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
 
 var app = builder.Build();
+app.UseRouting();
 app.Use(async (context, next) =>
 {
     var request = context.Request;
     if (request.Host.Host is not ("localhost" or "localhost") ||
-        (HttpMethods.IsPost(request.Method) && (!request.HasJsonContentType() ||
-         (request.Headers.Origin.Count > 0 && request.Headers.Origin != $"http://{request.Host}"))))
+        (HttpMethods.IsPost(request.Method) && request.Headers.Origin.Count > 0 &&
+         request.Headers.Origin != $"{request.Scheme}://{request.Host}"))
     {
         context.Response.StatusCode = 403;
         return;
@@ -39,18 +68,7 @@ app.Use(async (context, next) =>
     context.Response.Headers.ContentSecurityPolicy =
         "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'";
     context.Response.Headers.CacheControl = "no-store";
-    if (!request.Path.StartsWithSegments("/api")) { await next(); return; }
-    var lab = context.RequestServices.GetRequiredService<LabEnvironment>();
-    await lab.Gate.WaitAsync(context.RequestAborted);
-    try
-    {
-        if (request.Path.StartsWithSegments("/api/mock") || request.Path.StartsWithSegments("/api/retirement/approve")
-            || request.Path.StartsWithSegments("/api/retirement/execute"))
-            lab.RequireMock();
-        if (request.Headers.TryGetValue("X-Lab-Revision", out var version) && version != lab.Revision.ToString())
-            throw new OperationError("다른 화면에서 설정이 변경되었습니다. 화면을 새로 고치세요.");
-        await next();
-    }
+    try { await next(); }
     catch (OperationError ex)
     {
         context.Response.StatusCode = ex.Code;
@@ -59,10 +77,21 @@ app.Use(async (context, next) =>
     catch (Exception ex) when (!context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested)
     {
         context.Response.StatusCode = ex is BadHttpRequestException ? 400 : 503;
-        await context.Response.WriteAsJsonAsync(new { error = SqlErrors.Explain(ex) });
+        var dbRequest = request.Path.StartsWithSegments("/api/settings") ||
+            request.Path.StartsWithSegments("/api/retirement");
+        var message = dbRequest ? SqlErrors.Explain(ex) : "요청을 처리하지 못했습니다. 계정 저장소와 서버 상태를 확인하세요.";
+        await context.Response.WriteAsJsonAsync(new { error = message });
     }
-    finally { lab.Gate.Release(); }
 });
+app.UseRateLimiter();
+app.UseAuthentication();
+app.UseAuthorization();
+app.Use(Access.Protect);
+foreach (var file in new[] { "login.html", "login.js", "style.css", "logo.svg" })
+    app.MapGet("/" + file, () => Results.File(Path.Combine(app.Environment.WebRootPath, file),
+        file switch { "login.js" => "text/javascript", "logo.svg" => "image/svg+xml",
+            "style.css" => "text/css", _ => "text/html; charset=utf-8" })).AllowAnonymous();
+app.MapAccess(users, audit);
 app.UseDefaultFiles();
 app.UseStaticFiles();
 var retirement = app.MapGroup("/api/retirement");
@@ -83,9 +112,17 @@ app.MapPost("/api/settings", (SaveSettings request, LabEnvironment lab) =>
     lab.Apply(request);
     return lab.Status();
 });
-app.MapPost("/api/settings/test", async (LabEnvironment lab, CancellationToken ct) =>
+app.MapPost("/api/settings/disconnect", (LabEnvironment lab, LoginSession s) =>
 {
-    await lab.TestAsync(ct);
+    lab.Disconnect();
+    audit.Write(s.Owner, "disconnect", true);
+    return lab.Status();
+});
+app.MapPost("/api/settings/test", async (LabEnvironment lab, LoginSession s, CancellationToken ct) =>
+{
+    try { await lab.TestAsync(ct); }
+    catch { audit.Write(s.Owner, "db-test", false); throw; }
+    audit.Write(s.Owner, "db-test", true);
     return lab.Status();
 });
 app.MapPost("/api/settings/schema", async (LabEnvironment lab, CancellationToken ct) =>
@@ -100,6 +137,7 @@ app.MapPost("/api/mock/reset", (MockStore db, RetirementService service) =>
     return Results.Ok(new { reset = true });
 });
 app.Run();
+return 0;
 
 // Keep source column names intact in JSON while using camelCase for UI fields.
 sealed class ColumnNamingPolicy : JsonNamingPolicy
