@@ -1,0 +1,151 @@
+import {identity} from './accounts.js';
+import {$,api,esc,icon,modal,toast,setRevision} from './ui.js';
+import {render} from './retirement/view.js';
+import {list,detail,label} from './history.js';
+
+document.head.insertAdjacentHTML('beforeend','<link rel="stylesheet" href="/phase.css">');
+$('[data-icon=history]').parentElement.outerHTML='<a data-page="history" href="#history"><i data-icon="history"></i>작업 이력</a>';
+document.querySelectorAll('[data-icon]').forEach(n=>n.outerHTML=icon(n.dataset.icon));
+for(const el of ['[data-page=settings]','[data-page=dashboard]','#disconnect']) $(el).hidden=true;
+$('.aside-end b').textContent='Phase 4-2 테스트';
+$('.mock').textContent='FakeChangeSql · 테스트 전용';
+$('#readOnly').innerHTML='<strong>합성 데이터 전용</strong>fixture / LocalDatabase · 실제 SQL Server에 연결하지 않습니다. 테스트 시나리오를 선택하세요.';
+$('#readOnly').hidden=false;
+$('#reset').textContent='테스트 초기화';
+$('#menu').onclick=()=>document.body.classList.toggle('toggle');
+$('#shade').onclick=()=>document.body.classList.remove('toggle');
+$('#group').onclick=()=>$('#submenu').hidden=!$('#submenu').hidden;
+$('#help').onclick=()=>modal('Phase 4-2 테스트 안내','<p>시나리오를 고르고 변경 내역을 검토한 뒤 승인하세요. 초기화하면 이 세션의 가상 업무 데이터만 복원됩니다. 작업 이력과 미확정 차단은 재시작 후에도 유지됩니다.</p>');
+await identity();
+const config=await api('test');
+let revision=config.revision,review,busy=false;
+setRevision(revision);
+const form=$('#search'), check=$('#checked'), exec=$('#execute'), notice=$('#notice');
+const target=()=>({empNo:$('#empNo').value,retireDate:$('#retireDate').value});
+function say(text,kind='warning'){notice.className=kind;notice.textContent=text}
+function update(){
+  for(const el of [...form.elements,$('#reset'),$('#scenarios')]) el.disabled=busy;
+  check.disabled=busy||!review?.view.token;
+  exec.disabled=check.disabled||!check.checked;
+  $('footer').hidden=$('#retirement').hidden||!review;
+}
+async function task(fn){
+  if(busy)return;
+  busy=true; update();
+  try{await fn()}catch(e){clear();say(e.message)}finally{busy=false;update()}
+}
+function clear(){
+  review=null;check.checked=false;$('#results').replaceChildren();update()
+}
+function cancel(){
+  const token=review?.view.token;
+  clear();
+  say('승인을 취소했습니다. 다시 조회하세요.');
+  if(token)api('test/cancel',{token}).catch(()=>say('서버 취소 확인 실패 · 새로 조회하세요.'));
+}
+async function inspect(){
+  clear();say('조회 중입니다.','');
+  const r=await api('test/inspect',{target:target(),revision});
+  if(!r.view)throw Error('조회 실패 · '+(r.error||label(r.state)));
+  review=r;
+  const v=r.view;
+  $('#results').innerHTML=render(v);
+  say(r.state==='Ready'?'테스트 실행 가능 · 변경 예정 내역을 확인하세요.':
+    (r.state==='Blocked'?'퇴사 처리를 실행할 수 없습니다. ':'')+v.message,r.state==='Ready'?'success':'warning');
+  if(r.blocks.some(b=>b.code==='DateMismatch'))notice.append(' 기존 '+v.data.people[0].Field026+' · 입력 '+v.target.retireDate+' · 기존 퇴사일 확인 후 다시 조회하세요.');
+  if(r.duplicates.length){
+    notice.insertAdjacentHTML('beforeend','<button class="outline" id="duplicates">근태기록 중복 상세</button>');
+    $('#duplicates').onclick=()=>duplicates(r)
+  }
+  $('#copy').onclick=()=>copy(v.sql.writes.map(s=>s.text).join('\n'));
+}
+async function copy(text){
+  try{await navigator.clipboard.writeText(text);toast('SQL을 복사했습니다.')}
+  catch{toast('복사 권한을 확인하고 SQL을 직접 선택하세요.')}
+}
+function duplicates(r){
+  const v=r.view;
+  modal('근태기록 중복 발견',`<p>${esc(r.blocks.find(b=>b.code==='DuplicateDay').message)}</p>
+    <p>${esc(v.target.empNo)} · ${esc(v.employeeName||'미확인')} · 전체 ${v.planned.days}건 · 중복 ${r.duplicates.length}일</p>
+    <p>${r.duplicates.map(d=>esc(d.date)+' · '+d.count+'건').join(' / ')}</p>
+    <table><thead><tr><th>근태일자</th><th>회사코드</th><th>매장코드</th><th>사원번호</th></tr></thead>
+    <tbody>${r.duplicates.flatMap(d=>d.keys.map(k=>'<tr>'+[k.Field050,k.Field049,k.Field051,k.Field052].map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>')).join('')}</tbody></table>
+    ${r.diagnostic?'<p>SSMS 진단용 SELECT · 프로그램 실행 안 함</p><pre>'+esc(r.diagnostic)+'</pre><button class="outline" id="diagnose">진단 SELECT 복사</button>':'<p>진단 SQL 생성 불가</p>'}`);
+  if($('#diagnose'))$('#diagnose').onclick=e=>{e.stopPropagation();copy(r.diagnostic)}
+}
+function ask(title,body,button,next){
+  const dlg=$('dialog');
+  modal(title,body,button,()=>{});
+  dlg.oncancel=()=>cancel();
+  dlg.onclick=e=>{
+    const b=e.target.closest('button'); if(!b)return;
+    dlg.oncancel=null;dlg.close();
+    if(b.matches('.danger'))next();else cancel()
+  };
+  dlg.addEventListener('close',()=>{if(!dlg.open)dlg.oncancel=null},{once:true})
+}
+exec.onclick=()=>{
+  if(exec.disabled||busy)return;
+  const r=review,v=r.view,p=v.planned;
+  const info=`<p><b>${esc(v.target.empNo)} · ${esc(v.employeeName||'미확인')}</b><br>입력 퇴사일 ${esc(v.target.retireDate)} · 근태 삭제 ${p.days}건<br>인사정보 변경 ${p.hr}건 · IT 계정 변경 ${p.account}건<br>FakeChangeSql 테스트 · ${esc(r.server)} / ${esc(r.database)}</p>`;
+  ask('퇴사 처리를 실행하시겠습니까?',info,'퇴사 처리 실행',()=>{
+    if(r.state!=='WarningRequired')return execute(r,false);
+    ask('이미 퇴사 처리된 직원입니다.',`<p>해당 직원은 이미 퇴사 처리되어 있으나 퇴사일 이후 근태기록이 존재합니다. 기존 퇴사 처리 SQL을 그대로 실행하시겠습니까?</p>${info}
+      <p>현재 인사발령코드 ${esc(v.data.people[0].Field025)} · 현재 퇴사일 ${esc(v.data.people[0].Field026)}<br>인사정보 및 계정 UPDATE도 함께 실행됩니다.</p>`,'그대로 실행',()=>execute(r,true))
+  })
+};
+function execute(r,warningConfirmed){
+  if(review!==r||!check.checked)return;
+  task(async()=>{
+    const input={target:target(),revision};
+    const a=await api('test/approve',{...input,token:r.view.token,confirmed:true,warningConfirmed});
+    clear();
+    if(!a.token)return say(label(a.state)+' · 다시 조회하세요.');
+    const id=a.executionId;
+    say('실행 요청 중 · '+id,'');
+    let result;
+    try{result=await api('test/execute',{...input,token:a.token})}
+    catch{say('응답을 확인하지 못했습니다. 재실행하지 말고 작업 이력을 확인하세요. 실행 ID '+id);return}
+    const extra=result.error==='Pending'?'같은 사원의 미확정 작업을 먼저 확인하세요.':result.error==='HistoryFailure'?'필수 이력 저장 실패':result.guidance||'';
+    say(label(result.state)+' · '+id+' '+extra+(result.historyFailed?' 이력 기록 오류 · 재실행 금지, 상태 직접 확인 필요':''),result.state==='Committed'&&!result.historyFailed?'success':'warning');
+    if(result.historyFailed){
+      $('#results').textContent='COMMIT '+result.commit+' / ROLLBACK '+result.rollback+' · 측정 '+result.measured.map(m=>m.file+' '+m.affected).join(', ');
+      return
+    }
+    if(result.id===id && (result.error!=='HistoryFailure'||result.rollback==='Confirmed')){
+      try{await detail(id,$('#results'))}catch{notice.append(' 이력에서 실행 ID로 확인하세요.')}
+    }
+    window.scrollTo(0,0)
+  })
+}
+check.onchange=update;
+form.oninput=()=>{if(review)cancel()};
+form.onsubmit=e=>{e.preventDefault();task(inspect)};
+$('#clear').onclick=()=>{cancel();form.reset()};
+$('#scenarios').onclick=()=>modal('합성 데이터 선택',`<div class="choices">${config.scenarios.map((s,i)=>`<button data-no="${9901001+i}">${esc(s)}<span>${9901001+i}</span></button>`).join('')}</div>`,null,id=>task(()=>load(id)));
+function load(id){$('#empNo').value=id;$('#retireDate').value='2026-03-31';return inspect()}
+$('#reset').onclick=()=>task(async()=>{
+  clear();revision=(await api('test/reset',{})).revision;setRevision(revision);
+  await load('9901001');toast('가상 데이터만 초기화했습니다.')
+});
+async function navigate(){
+  const history=location.hash.startsWith('#history');
+  $('#retirement').hidden=history;$('#settings').hidden=!history;
+  $('#parent').hidden=history;
+  $('#current').textContent=history?'작업 이력':'IT 퇴사자 처리';
+  document.title='[테스트] '+$('#current').textContent;
+  $('#reset').hidden=history;
+  for(const a of document.querySelectorAll('[data-page]')){
+    if(a.dataset.page===(history?'history':'retirement'))a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')
+  }
+  update();window.scrollTo(0,0);
+  if(history){
+    if(!review)$('#results').replaceChildren();
+    const id=location.hash.split('/')[1];
+    try{if(id && /^[a-f0-9-]{36}$/.test(id))await detail(id,$('#settings'));else await list()}
+    catch(e){$('#settings').textContent=e.message}
+  }else $('#settings').replaceChildren();
+}
+window.onhashchange=navigate;
+await navigate();
+if(!$('#retirement').hidden)task(()=>load('9901001'));

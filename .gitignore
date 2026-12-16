@@ -28,6 +28,10 @@ users.json*
 users.lock
 security.jsonl*
 connection.dat*
+*.db
+*.db-*
+*.sqlite*
+phase4-test/
 
 *.sql
 sqltest/

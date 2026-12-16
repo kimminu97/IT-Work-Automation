@@ -13,7 +13,7 @@ namespace OperationsLab.Security;
 public static class Access
 {
     private const string Scheme = CookieAuthenticationDefaults.AuthenticationScheme;
-    public static void AddAccess(this IServiceCollection services, bool personal)
+    public static void AddAccess(this IServiceCollection services, bool personal, bool isolated=false)
     {
         services.AddSingleton<Sessions>();
         services.AddHostedService(sp => sp.GetRequiredService<Sessions>());
@@ -26,7 +26,7 @@ public static class Access
         services.AddDataProtection().UseEphemeralDataProtectionProvider();
         services.AddAuthentication(Scheme).AddCookie(options =>
         {
-            options.Cookie.Name = "Lab.Login";
+            options.Cookie.Name = isolated ? "Phase4.Login" : "Lab.Login";
             options.Cookie.HttpOnly = true;
             options.Cookie.SameSite = SameSiteMode.Strict;
             options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
@@ -66,7 +66,7 @@ public static class Access
         services.AddAntiforgery(options =>
         {
             options.HeaderName = "X-CSRF";
-            options.Cookie.Name = "Lab.Csrf";
+            options.Cookie.Name = isolated ? "Phase4.Csrf" : "Lab.Csrf";
             options.Cookie.HttpOnly = true;
             options.Cookie.SameSite = SameSiteMode.Strict;
             options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
@@ -174,7 +174,7 @@ public static class Access
         {
             app.MapPost("/api/auth/local", async (Bootstrap input, HttpContext ctx, Sessions sessions) =>
             {
-                if (ctx.Request.Headers.Origin != LocalLaunch.Origin || ctx.Request.Host.Value != "localhost:5186")
+                if (ctx.Request.Headers.Origin != launch.Address || ctx.Request.Host.Value != new Uri(launch.Address).Authority)
                     return Results.StatusCode(403);
                 if (!launch.Consume(input.Key))
                 {

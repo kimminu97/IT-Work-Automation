@@ -162,9 +162,25 @@ internal sealed class ChangeTests
     private static async Task ApprovalChecks()
     {
         var sandbox = new ChangeTests();
-        var isolated = ChangeEngine.ForSqlServer(AppContext.BaseDirectory, sandbox.clock, new(1),
-            () => sandbox.scope, _ => new SaveSettings { Settings = new("Mock", CommandTimeout:17) });
-        Check((await isolated.Inspect(Input,sandbox.revision)).State == Outcome.Refresh);
+        var tempStore=Directory.CreateTempSubdirectory();
+        try
+        {
+            var isolated = ChangeEngine.ForSqlServer(AppContext.BaseDirectory, sandbox.clock, new(1),
+                () => sandbox.scope, _ => new SaveSettings { Settings = new("Mock", CommandTimeout:17) },
+                new History(Path.Combine(tempStore.FullName,"history.db"),"test"));
+            Check((await isolated.Inspect(Input,sandbox.revision)).State == Outcome.Refresh);
+        }
+        finally { tempStore.Delete(true); }
+        var pendingChange=await sandbox.Inspect();
+        sandbox.db.Data=sandbox.db.Data with { Days=[..sandbox.db.Data.Days,new("X",20260403,"001223",null)] };
+        Check(pendingChange.View!.Data.Days.Length==2 && pendingChange.Expected!.Days==2);
+        Check((await sandbox.engine.Approve(pendingChange.Token!.Value,Input,sandbox.revision,true,false)).State==Outcome.Refresh);
+        var sameKey=await sandbox.Inspect();
+        sandbox.db.Data.Days[2]=sandbox.db.Data.Days[2] with { Detail="different" };
+        Check((await sandbox.engine.Approve(sameKey.Token!.Value,Input,sandbox.revision,true,false)).State==Outcome.Refresh);
+        var cancel=await sandbox.Permit();
+        await sandbox.engine.Cancel(cancel);
+        Check((await sandbox.RunToken(cancel)).State==Outcome.Blocked && sandbox.db.Begins==0);
         foreach (var change in new[]{"expired","revision","empty","server","db","session","actor","disconnect","key","type","date","employee"})
         {
             var f = new ChangeTests();
@@ -214,7 +230,7 @@ internal sealed class ChangeTests
                 var token = await f.Permit();
                 var path = Path.Combine(temp.FullName,file);
                 File.AppendAllText(path," ");
-                Check((await f.RunToken(token)).Error == Reason.SqlChanged && f.db.Opens==1);
+                Check((await f.RunToken(token)).Error == Reason.SqlChanged && f.db.Opens==2);
                 File.Copy(Path.Combine(AppContext.BaseDirectory,file),path,true);
             }
         }
@@ -250,7 +266,7 @@ internal sealed class ChangeTests
             using var cancel = new CancellationTokenSource();
             if (fault=="cancel") d.Cancel = cancel;
             var r = await f.engine.Execute(token,Input,f.revision,cancel.Token);
-            Check(d.Begins==1 && d.Opens==2 && d.Writes.Distinct().Count()==d.Writes.Count);
+            Check(d.Begins==1 && d.Opens==3 && d.Writes.Distinct().Count()==d.Writes.Count);
             Check(!JsonSerializer.Serialize(r).Contains("private-fixture"));
             switch (fault)
             {

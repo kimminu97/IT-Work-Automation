@@ -10,7 +10,7 @@ async function run(test) {
   const directory = path.join(root,'ITOperationsLab');
   const password = crypto.randomUUID();
   const env = {...process.env, LOCALAPPDATA:root};
-  const cwd = path.resolve(__dirname,'../release');
+  const cwd = path.resolve(__dirname,process.env.LAB_REGRESSION_BUILD==='1'?'../artifacts/Phase42Regression':'../release');
   const exe = path.join(cwd,'OperationsLab.exe');
   let server, output = '';
   async function stop() {

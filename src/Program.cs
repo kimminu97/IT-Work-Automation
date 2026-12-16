@@ -12,15 +12,19 @@ return await LabHost.RunAsync(args, url =>
 
 public static class LabHost
 {
-    public static async Task<int> RunAsync(string[] args, Action<string> openBrowser, ISqlConnectionFactory factory)
+    public static async Task<int> RunAsync(string[] args, Action<string> openBrowser, ISqlConnectionFactory factory,
+        Action<WebApplication,string>? isolatedRoutes=null)
     {
         if (args is not ([] or ["--accounts"] or ["--init-admin"])) return 1;
         var personal = args.Length == 0;
-        var launch = personal ? new LocalLaunch(TimeProvider.System) : null;
+        var isolated = isolatedRoutes != null;
+        if (isolated && !personal) return 1;
+        var address = isolated ? "http://localhost:15422" : LocalLaunch.Origin;
+        var launch = personal ? new LocalLaunch(TimeProvider.System,address) : null;
         var local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
         if (string.IsNullOrEmpty(local) || !Path.IsPathFullyQualified(local)) return 1;
         var directory = Path.Combine(local, "ITOperationsLab");
-        var profile = personal ? new ConnectionProfile(directory) : null;
+        var profile = personal && !isolated ? new ConnectionProfile(directory) : null;
         Accounts users;
         var audit = new Audit(directory);
         try
@@ -54,7 +58,7 @@ public static class LabHost
         builder.WebHost.ConfigureKestrel(options =>
         {
             options.Configure(new ConfigurationBuilder().Build());
-            options.Listen(System.Net.IPAddress.Loopback, 5186);
+            options.Listen(System.Net.IPAddress.Loopback, new Uri(address).Port);
             options.Limits.MaxRequestBodySize = 4096;
         });
         builder.Services.ConfigureHttpJsonOptions(options =>
@@ -69,7 +73,7 @@ public static class LabHost
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton(users);
         builder.Services.AddSingleton(audit);
-        builder.Services.AddAccess(personal);
+        builder.Services.AddAccess(personal,isolated);
         builder.Services.AddSingleton(factory);
         builder.Services.AddSingleton(new Checks(Path.Combine(builder.Environment.ContentRootPath, "Infrastructure", "SqlServer")));
         builder.Services.AddSingleton<RetirementRepository>();
@@ -117,6 +121,26 @@ public static class LabHost
         app.MapAccess(users, audit, launch);
         app.UseDefaultFiles();
         app.UseStaticFiles();
+        if (isolatedRoutes != null) isolatedRoutes(app,directory);
+        else MapBusiness(app,profile,audit);
+        try { await app.StartAsync(); }
+        catch (IOException)
+        {
+            Console.Error.WriteLine($"포트 {new Uri(address).Port}을 열 수 없습니다. 기존 프로그램을 확인하세요.");
+            return 1;
+        }
+        if (app.Urls.Count != 1 || !app.Urls.Contains(address))
+        {
+            await app.StopAsync();
+            return 1;
+        }
+        launch?.Open(openBrowser);
+        await app.WaitForShutdownAsync();
+        return 0;
+    }
+
+    private static void MapBusiness(WebApplication app, ConnectionProfile? profile, Audit audit)
+    {
         var retirement = app.MapGroup("/api/retirement");
         retirement.MapPost("/preview", (Target target, LabEnvironment lab, CancellationToken ct) => lab.PreviewAsync(target, ct));
         retirement.MapPost("/approve", (Approval request, RetirementService service, LabEnvironment lab) =>
@@ -182,20 +206,6 @@ public static class LabHost
             service.ResetMock(db.Reset);
             return Results.Ok(new { reset = true });
         });
-        try { await app.StartAsync(); }
-        catch (IOException)
-        {
-            Console.Error.WriteLine("포트 5186을 열 수 없습니다. 기존 프로그램을 확인하세요.");
-            return 1;
-        }
-        if (app.Urls.Count != 1 || !app.Urls.Contains(LocalLaunch.Origin))
-        {
-            await app.StopAsync();
-            return 1;
-        }
-        launch?.Open(openBrowser);
-        await app.WaitForShutdownAsync();
-        return 0;
     }
 }
 

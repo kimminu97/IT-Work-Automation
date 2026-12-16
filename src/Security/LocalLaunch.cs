@@ -2,8 +2,9 @@ using System.Security.Cryptography;
 
 namespace OperationsLab.Security;
 
-public sealed class LocalLaunch(TimeProvider clock)
+public sealed class LocalLaunch(TimeProvider clock, string? address=null)
 {
+    public string Address => address ?? Origin;
     public const string Origin = "http://localhost:5186";
     private readonly object gate = new();
     private byte[]? digest;
@@ -17,7 +18,7 @@ public sealed class LocalLaunch(TimeProvider clock)
             digest = SHA256.HashData(key);
             issued = clock.GetTimestamp();
         }
-        try { launch(Origin + "/local.html#" + Convert.ToHexString(key)); }
+        try { launch(Address + "/local.html#" + Convert.ToHexString(key)); }
         catch
         {
             lock (gate) digest = null;

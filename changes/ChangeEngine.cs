@@ -13,13 +13,16 @@ internal enum Resolution { NotRequested, Confirmed, Unknown }
 
 // Supplied only by the server session owner. Current must return null after logout/disconnect.
 internal sealed record Scope(Guid Actor, Guid Session, Guid Revision, ServerIdentity Identity, int Timeout);
-internal sealed record Preview(Outcome State, Guid? Token, Counts? Expected, Decision? Policy, Reason? Error);
+internal sealed record Preview(Outcome State, Guid? Token, Counts? Expected, Decision? Policy, Reason? Error,
+    Review? View=null, Guid? ExecutionId=null);
 internal sealed record Measurement(string File, long Affected);
 internal sealed record Result(Guid Id, DateTimeOffset Started, DateTimeOffset Ended, Guid? Actor,
     ServerIdentity? Server, Guid Revision, Target Target, Bindings? Parameters, string? SourceHash,
     Counts? Expected, Measurement[] Measured, Counts? Verified, Rows? Before, Rows? After, Rows? Final,
     bool WarningConfirmed, Outcome State, Resolution Commit, Resolution Rollback, Reason? Error, Decision? Policy)
 {
+    public bool HistoryFailed { get; init; }
+    public string[] Attempted { get; init; } = [];
     public string Module => Plan.Module;
     public string Version => Plan.Version;
     public string? Guidance => State is Outcome.CommitUnknown or Outcome.RollbackUnknown or Outcome.CommittedReadFailed
@@ -29,21 +32,21 @@ internal sealed record Result(Guid Id, DateTimeOffset Started, DateTimeOffset En
 // One instance per authenticated session. The same gate must guard session/configuration changes.
 // No HTTP endpoint, dependency injection registration or runtime mode switch in the web application.
 internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSlim gate,
-    Func<Scope?> current, Func<Scope, Plan, CancellationToken, Task<IChangeConnection>> open)
+    Func<Scope?> current, Func<Scope, Plan, CancellationToken, Task<IChangeConnection>> open, History? history=null)
 {
     // The host must resolve credentials from the same live session and revision under its gate.
     // No credentials are copied into a ticket or a result.
     internal static ChangeEngine ForSqlServer(string root, TimeProvider clock, SemaphoreSlim gate,
-        Func<Scope?> current, Func<Scope, SaveSettings> resolve) =>
+        Func<Scope?> current, Func<Scope, SaveSettings> resolve, History history) =>
         new(root, clock, gate, current, (scope, plan, ct) =>
         {
             var input = resolve(scope);
             if (input.Settings.CommandTimeout != scope.Timeout) throw new InvalidOperationException();
             return ChangeConnection.Open(input.Settings, input.Password, plan, ct);
-        });
+        }, history ?? throw new ArgumentNullException(nameof(history)));
 
     private sealed record Ticket(Scope Scope, Target Target, Plan Plan, Field[] Schema, Rows Snapshot,
-        DateTimeOffset Expires, bool Warning, bool Approved = false, bool WarningConfirmed = false);
+        DateTimeOffset Expires, bool Warning, bool Approved = false, bool WarningConfirmed = false, Guid ExecutionId=default);
     private readonly Dictionary<Guid, Ticket> tickets = [];
 
     private Scope Require(Guid revision)
@@ -94,19 +97,33 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
                 using var check = plan.Command(i, true, columns, scope.Timeout);
             }
             reason = Reason.Query;
-            var rows = await Rows.Read(db, plan, columns, scope.Timeout, ct);
+            string? name=null;
+            var rows = await Rows.Read(db, plan, columns, scope.Timeout, ct, value=>name=value);
             var decision = Policy.Evaluate(target, rows);
-            if (!decision.Allowed) return new(Outcome.Blocked, null, rows.Counts, decision, decision.Blocks[0].Code);
+            var display = new Snapshot(rows.People.Select(p=>new Hr(p.Field002,p.Field025,p.Field026,p.Field029)).ToArray(),
+                rows.Days.OrderByDescending(d=>d.Key.Field050,StringComparer.Ordinal).Select(d=>new Attendance(d.Key.Field052,d.Key.Field050)).ToArray(),
+                rows.Accounts.ToArray(),null);
+            Review View(Guid? key) => new Review(target,display,!decision.Allowed ? "blocked" : decision.Warning==null ? "ready" : "warning",
+                decision.Warning?.Message ?? string.Join(" ",decision.Blocks.Select(b=>b.Message)),rows.Counts,key,plan.Display)
+                { EmployeeName=rows.People.Length==1 ? name : null };
+            if (!decision.Allowed) return new(Outcome.Blocked, null, rows.Counts, decision, decision.Blocks[0].Code,View(null));
             if (scope != Require(revision)) throw new InvalidOperationException();
             bool warn = decision.Warning != null;
             var token = Add(new(scope, target, plan, schema, rows, clock.GetUtcNow().AddMinutes(15), warn));
-            return new(warn ? Outcome.WarningRequired : Outcome.Ready, token, rows.Counts, decision, null);
+            return new(warn ? Outcome.WarningRequired : Outcome.Ready, token, rows.Counts, decision, null,View(token));
         }
         catch (Exception ex)
         {
             tickets.Clear();
             return new(Outcome.Refresh, null, null, null, Error(ex, reason));
         }
+        finally { gate.Release(); }
+    }
+
+    internal async Task Cancel(Guid token)
+    {
+        await gate.WaitAsync();
+        try { tickets.Remove(token); }
         finally { gate.Release(); }
     }
 
@@ -121,9 +138,17 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
             if (!confirmed) return new(Outcome.Blocked, null, null, null, Reason.Confirmation);
             if (ticket.Warning && !warningConfirmed)
                 return new(Outcome.WarningRequired, null, null, Policy.Evaluate(target, ticket.Snapshot), Reason.RemainingDays);
-            _ = new Plan(root, target);
-            var permit = Add(ticket with { Approved = true, WarningConfirmed = ticket.Warning && warningConfirmed });
-            return new(Outcome.Approved, permit, ticket.Snapshot.Counts, null, null);
+            var plan = new Plan(root,target);
+            var scope = ticket.Scope;
+            await using var db = await open(scope,plan,ct);
+            await Identify(db,scope,ct);
+            var fields = await WriteSchema.Check(db,plan,scope.Timeout,ct);
+            if (!fields.SequenceEqual(ticket.Schema)) throw new InvalidDataException();
+            var rows = await Rows.Read(db,plan,fields.Select(f=>f.Info).ToArray(),scope.Timeout,ct);
+            if (!ticket.Snapshot.Matches(rows) || !Valid(ticket,target,revision)) throw new InvalidDataException();
+            var id=Guid.NewGuid();
+            var permit = Add(ticket with { Approved = true, WarningConfirmed = ticket.Warning && warningConfirmed, ExecutionId=id });
+            return new(Outcome.Approved, permit, ticket.Snapshot.Counts, null, null, ExecutionId:id);
         }
         catch { return new(Outcome.Refresh, null, null, null, Reason.Stale); }
         finally { gate.Release(); }
@@ -133,7 +158,8 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
     {
         OperationCanceledException => Reason.Cancelled,
         SqlException { Number: 1205 } => Reason.Deadlock,
-        TimeoutException or SqlException { Number: -2 or 1222 } => Reason.Timeout,
+        SqlException { Number: 1222 } => Reason.LockTimeout,
+        TimeoutException or SqlException { Number: -2 } => Reason.Timeout,
         _ => phase
     };
 
@@ -159,10 +185,21 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
         Counts? verified = null;
         List<Measurement> measured = [];
         Resolution commit = Resolution.NotRequested, rollback = Resolution.NotRequested;
-        Result Finish(Outcome state, Reason? error = null) => new(id, started, clock.GetUtcNow(),
+        List<string> attempted=[];
+        bool recorded=false, lost=false;
+        Result Finish(Outcome state, Reason? error = null)
+        {
+            var result = new Result(id, started, clock.GetUtcNow(),
             scope?.Actor, scope?.Identity, revision, target, approved?.Plan.Values, approved?.Plan.SourceHash,
             approved?.Snapshot.Counts, measured.ToArray(), verified, before, after, final,
-            approved?.WarningConfirmed == true, state, commit, rollback, error, policy);
+            approved?.WarningConfirmed == true, state, commit, rollback, error, policy) { Attempted=attempted.ToArray(), HistoryFailed=lost };
+            if (recorded)
+            {
+                try { history!.Finish(result); }
+                catch { return result with { HistoryFailed=true }; }
+            }
+            return result;
+        }
 
         // Consume under the gate even when the caller has already cancelled.
         await gate.WaitAsync(CancellationToken.None);
@@ -176,6 +213,14 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
             if (t.Expires <= clock.GetUtcNow()) return Finish(Outcome.Refresh, Reason.Expired);
             if (!Valid(t, target, revision)) return Finish(Outcome.Refresh, Reason.Stale);
             approved = t;
+            id=t.ExecutionId;
+            if (history != null)
+            {
+                phase=Reason.HistoryFailure;
+                if (!history.Request(new(id,started,scope,target,t.Snapshot.Counts,t.Snapshot,t.WarningConfirmed,
+                    t.Plan.Evidence(t.Schema,scope.Timeout)))) return Finish(Outcome.Blocked,Reason.Pending);
+                recorded=true;
+            }
             ct.ThrowIfCancellationRequested();
             phase = Reason.SqlChanged;
             var plan = new Plan(root, target);
@@ -189,7 +234,9 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
             var fields = await WriteSchema.Check(db, plan, timeout, ct);
             if (!fields.SequenceEqual(t.Schema)) return Finish(Outcome.Refresh, phase);
             var columns = fields.Select(f => f.Info).ToArray();
-            phase = Reason.Query;
+            phase=Reason.HistoryFailure;
+            history?.Record(id,"Running",new { Started=clock.GetUtcNow() });
+            phase=Reason.Query;
             await db.Begin(ct);
             began = true;
             before = await Rows.Read(db, plan, columns, timeout, ct);
@@ -208,6 +255,7 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
                 ct.ThrowIfCancellationRequested();
                 phase = Reason.AffectedRows;
                 using var cmd = plan.Command(i, true, columns, timeout);
+                attempted.Add(files[i]);
                 var actual = await Measure(db, cmd, ct);
                 measured.Add(new(files[i], actual));
                 if (actual != expected[i]) throw new InvalidDataException();
@@ -219,9 +267,17 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
             phase = Reason.InvalidSession;
             if (!Valid(t, target, revision)) throw new InvalidOperationException();
             ct.ThrowIfCancellationRequested();
+            phase=Reason.HistoryFailure;
+            history?.Record(id,"Validated",new { before,after,measured,verified,attempted });
+            history?.Record(id,"CommitPending",new { });
+            ct.ThrowIfCancellationRequested();
+            phase=Reason.InvalidSession;
+            if (!Valid(t,target,revision)) throw new InvalidOperationException();
             commit = Resolution.Unknown;
             await db.Commit();
             commit = Resolution.Confirmed;
+            try { history?.Record(id,"CommitConfirmed",new { commit }); }
+            catch { lost=true; }
             await Identify(db, scope, ct);
             final = await Rows.Read(db, plan, columns, timeout, ct);
             if (!Policy.Goal(target, t.Snapshot, final)) throw new InvalidDataException();

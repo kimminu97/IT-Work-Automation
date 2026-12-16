@@ -8,6 +8,12 @@ using OperationsLab.Retirement;
 using OperationsLab.Mock;
 using OperationsLab.Infrastructure.SqlServer;
 
+if (args is ["history-crash", var crashRoot, var stage])
+{
+    HistoryTests.Crash(crashRoot,stage);
+    return;
+}
+
 if (args is ["local-browser", var pipeName])
 {
     using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
@@ -745,6 +751,7 @@ Test("decimal(8,0) 퇴사일과 잔여 근태·다른 입력일 판정 유지", 
 });
 Console.WriteLine($"{passed} tests passed");
 ChangeTests.Run().GetAwaiter().GetResult();
+HistoryTests.Run().GetAwaiter().GetResult();
 
 sealed class TestClock : TimeProvider
 {

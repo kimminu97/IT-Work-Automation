@@ -6,8 +6,10 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../src/OperationsLab.csproj" />
+    <ProjectReference Include="../core/OperationsLab.Core.csproj" />
     <InternalsVisibleTo Include="OperationsLab.Tests" />
+    <InternalsVisibleTo Include="Phase4Test" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.5" />
     <None Update="WriteSchema.sql" CopyToOutputDirectory="Always" />
   </ItemGroup>
 </Project>

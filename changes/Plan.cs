@@ -36,6 +36,21 @@ internal sealed class Plan
             throw new InvalidDataException();
     }
 
+    internal SqlPlan Display => sql with { Environment="FakeChangeSql", Version=Version,
+        Reads=sql.Reads.Select(x=>x with { Parameters=x.Parameters.ToArray() }).ToArray(),
+        Writes=sql.Writes.Select(x=>x with { Parameters=x.Parameters.ToArray() }).ToArray() };
+
+    internal object Evidence(Field[] fields, int timeout)
+    {
+        var schema=fields.Select(f=>f.Info).ToArray();
+        var commands=sql.Writes.Select((step,i)=>
+        {
+            using var cmd=Command(i,true,schema,timeout);
+            return new { step.File, step.Text, step.Hash, Parameters=cmd.Parameters.Cast<SqlParameter>().Select(Parameters.Describe).ToArray() };
+        }).ToArray();
+        return new { Version,SourceHash,Values,Meter,Commands=commands,Reads=sql.Reads };
+    }
+
     internal bool Permits(string text, int? nextWrite) =>
         text == identityText || text == Metadata || sql.Reads.Any(r => r.Text == text) ||
         (nextWrite is >= 0 and < 3 && text == sql.Writes[nextWrite.Value].Text + Meter);

@@ -8,7 +8,7 @@ const net = require('node:net');
 const {once} = require('node:events');
 const {randomUUID} = require('node:crypto');
 const base = 'http://localhost:5186';
-const cwd = path.resolve(__dirname,'../release');
+const cwd = path.resolve(__dirname,process.env.LAB_REGRESSION_BUILD==='1'?'../artifacts/Phase42Regression':'../release');
 const helper = path.resolve(__dirname,'bin/Debug/net10.0/OperationsLab.Tests.exe');
 const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'lab-personal-'));
 const folder = path.join(root,'ITOperationsLab');

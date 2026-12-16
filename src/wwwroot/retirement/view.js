@@ -19,7 +19,7 @@ function profile({ target, data, status, sql, employeeName }) {
   ];
   return `<section class="card profile">
     <h2>${icon('id')}대상자 기본정보
-    ${status === 'ready' ? '<span class="available">' + icon('check') + (sql.environment === 'Mock' ? '처리 가능' : '조회 완료') + '</span>' : ''}</h2>
+    ${status === 'ready' ? '<span class="available">' + icon('check') + (sql.environment === 'MSSQL' ? '조회 완료' : '처리 가능') + '</span>' : ''}</h2>
     <dl>${fields.map(([key,value]) => `<div><dt>${key}</dt><dd>${value}</dd></div>`).join('')}</dl>
   </section>`;
 }
@@ -83,7 +83,7 @@ function sqlPanel({ sql, planned, status, trace }) {
   return `<details class="card sql" ${status === 'failed' ? 'open' : ''}>
     <summary>${icon('code')} ${trace ? '조회 SQL 실행 내역 및 변경 미리보기' : 'SQL 미리보기'} ${icon('down')}</summary>
     <div class="sql-meta">
-      <b>SQL 업무 대상 DB ${esc(sql.database)} · ${esc(sql.environment)} 모드</b> · ${trace ? '서버 '+esc(trace.server)+' · 기본 연결 DB '+esc(trace.database) : 'Mock은 아래 T-SQL을 실행하지 않습니다.'}
+      <b>SQL 업무 대상 DB ${esc(sql.database)} · ${esc(sql.environment)} 모드</b> · ${trace ? '서버 '+esc(trace.server)+' · 기본 연결 DB '+esc(trace.database) : sql.environment==='FakeChangeSql' ? '합성 데이터 전용 · 실제 DB 미연결' : 'Mock은 아래 T-SQL을 실행하지 않습니다.'}
       <div>구성 SHA-256 <code>${esc(sql.version)}</code></div>
     </div>
     <div class="params"><span>@EmpNo <b>${esc(values.empNo)}</b></span><span>@RetireDate <b>${esc(values.retireDate)}</b></span>

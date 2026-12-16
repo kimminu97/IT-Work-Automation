@@ -16,7 +16,7 @@ internal sealed record Rows(Person[] People, Day[] Days, Account[] Accounts)
     internal bool Matches(Rows other) => People.SequenceEqual(other.People) &&
         Accounts.SequenceEqual(other.Accounts) && Days.SequenceEqual(other.Days);
 
-    internal static async Task<Rows> Read(ISqlSession db, Plan plan, ColumnInfo[] schema, int timeout, CancellationToken ct)
+    internal static async Task<Rows> Read(ISqlSession db, Plan plan, ColumnInfo[] schema, int timeout, CancellationToken ct, Action<string?>? showName=null)
     {
         List<Person> people = [];
         List<Day> days = [];
@@ -39,6 +39,7 @@ internal sealed record Rows(Person[] People, Day[] Days, Account[] Accounts)
                 switch (i)
                 {
                     case 0:
+                        if (showName != null && Enumerable.Range(0,reader.FieldCount).Any(n=>reader.GetName(n)=="Field006")) showName(Value("Field006"));
                         people.Add(new(Key("Field001"), Key("Field002"), Value("Field025"), Value("Field026"), Value("Field029")));
                         break;
                     case 1:

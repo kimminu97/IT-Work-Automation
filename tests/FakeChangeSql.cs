@@ -8,6 +8,8 @@ using OperationsLab.Infrastructure.SqlServer;
 internal sealed class FakeChangeSql : IChangeConnection
 {
     internal const string Employee = "0001009";
+    internal string Number = Employee;
+    internal string Name = "ignored-display";
     internal sealed record Shift(string Company, int Date, string Store, string? Detail);
     internal sealed record State(string Company, string Code, int Date, string? Department, string? Main,
         string Use, Shift[] Days);
@@ -51,7 +53,11 @@ internal sealed class FakeChangeSql : IChangeConnection
         prior = null;
         return Task.CompletedTask;
     }
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    public ValueTask DisposeAsync()
+    {
+        prior=null;
+        return ValueTask.CompletedTask;
+    }
 
     private static DataTable Table(params (string Name, Type Type)[] columns)
     {
@@ -109,20 +115,20 @@ internal sealed class FakeChangeSql : IChangeConnection
             t = Table(("Field001",typeof(string)),("Field002",typeof(string)),("Field025",typeof(string)),
                 ("Field026",typeof(decimal)),("Field029",typeof(string)),("Field006",typeof(string)));
             for (int i=0;i<Hr;i++)
-                t.Rows.Add(i==0 ? Data.Company : "B",Employee,Data.Code,Data.Date,Data.Department,"ignored-display");
+                t.Rows.Add(i==0 ? Data.Company : "B",Number,Data.Code,Data.Date,Data.Department,Name);
         }
         else if (Step("SelectAttendance"))
         {
             t = Table(("Field049",typeof(string)),("Field050",typeof(decimal)),("Field051",typeof(string)),
                 ("Field052",typeof(string)),("Detail",typeof(string)));
             foreach (var day in Data.Days.Where(d=>d.Date>Date()))
-                t.Rows.Add(day.Company,day.Date,day.Store,Employee,day.Detail);
+                t.Rows.Add(day.Company,day.Date,day.Store,Number,day.Detail);
         }
         else if (Step("SelectAccount"))
         {
             t = Table(("Field085",typeof(string)),("Field093",typeof(string)),("Field092",typeof(string)),
                 ("PASSWORD",typeof(string)));
-            for (int i=0;i<Users;i++) t.Rows.Add("M"+Employee,Data.Main,Data.Use,"ignored-sensitive");
+            for (int i=0;i<Users;i++) t.Rows.Add("M"+Number,Data.Main,Data.Use,"ignored-sensitive");
         }
         else
         {
