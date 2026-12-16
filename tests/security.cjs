@@ -108,7 +108,11 @@ require('./server.cjs')(async ({password,directory,base,start,stop}) => {
   console.log('PASS 조회·승인 세션 격리, Mock 독립성, 해제 후 토큰 무효');
   const config = {settings:{mode:'MSSQL',auth:'Sql',login:'dbFixture',server:'invalid.example'},password:db};
   const b0 = await B.settings(), c0 = await C.settings();
+  for (const invalid of [{encryption:'Strict'}, {encryption:null}, {trustServerCertificate:'false'}])
+    await A.call('settings',{...config,settings:{...config.settings,...invalid}},400);
   const applied = await A.call('settings',config);
+  assert.equal(applied.settings.encryption,'Mandatory');
+  assert.equal(applied.settings.trustServerCertificate,false);
   assert.deepEqual(await B.settings(),b0);
   assert.deepEqual(await C.settings(),c0);
   await B.call('settings/disconnect',{});

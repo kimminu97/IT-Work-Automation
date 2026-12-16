@@ -97,6 +97,16 @@ async function main() {
     await find('[name=server]').fill('fixture.invalid');
     await find('[name=auth]').selectOption('Sql');
     await find('[name=login]').fill('test-login');
+    const encryption = find('[name=encryption]');
+    const trust = find('[name=trustServerCertificate]');
+    assert.equal(await encryption.inputValue(),'Mandatory');
+    assert.ok(!await trust.isChecked() && await find('#trustWarning').isHidden());
+    await encryption.selectOption('Optional');
+    await text('#optionalWarning','암호화되지 않을 수');
+    await trust.check();
+    await text('#trustWarning','검증을 생략');
+    await trust.uncheck();
+    assert.ok(await find('#trustWarning').isHidden());
     await find('#dbPassword').fill(secret);
     await find('#remember').check();
     stage = 'connect';
@@ -107,6 +117,8 @@ async function main() {
     assert.ok(fs.existsSync(file));
     const data = await status();
     assert.ok(data.saved && data.schema.length===9 && !JSON.stringify(data).includes(secret));
+    assert.equal(data.settings.encryption,'Optional');
+    assert.equal(data.settings.trustServerCertificate,false);
     assert.equal(await find('#dbPassword').inputValue(),'');
     assert.ok(!JSON.stringify(await ctx.cookies()).includes(secret));
     assert.ok(await page.evaluate(()=>!localStorage.length && !sessionStorage.length));
@@ -145,6 +157,8 @@ async function main() {
     await click('#apply');
     await text('#columns','필수 컬럼 9개');
     assert.equal((await status()).settings.login,'test-login');
+    await text('#identity','Optional');
+    assert.equal((await status()).settings.trustServerCertificate,false);
     assert.equal((await post('settings/forget',{confirmed:false},headers)).status(),400);
     await click('#forget');
     await click('dialog .outline');

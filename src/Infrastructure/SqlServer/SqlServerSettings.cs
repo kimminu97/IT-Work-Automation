@@ -4,10 +4,13 @@ namespace OperationsLab.Infrastructure.SqlServer;
 
 public sealed record SqlServerSettings(string Mode = "Mock", string Server = "", int? Port = null,
     string Instance = "", string Auth = "Windows",
-    string Login = "", int ConnectTimeout = 10, int CommandTimeout = 30)
+    string Login = "", int ConnectTimeout = 10, int CommandTimeout = 30,
+    string Encryption = "Mandatory", bool TrustServerCertificate = false)
 {
     public void Validate(string? password)
     {
+        if (Encryption is not ("Optional" or "Mandatory"))
+            throw new OperationError("암호화 설정은 Optional 또는 Mandatory만 허용합니다.", 400);
         if (Mode == "Mock") return;
         if (Mode != "MSSQL" || string.IsNullOrWhiteSpace(Server)
             || Server.IndexOfAny([';', ',', '\\', '/', '=']) >= 0 || Instance is null

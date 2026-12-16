@@ -21,6 +21,13 @@ panel.innerHTML = `
         <label>인증 방식<select name="auth"><option value="Windows">Windows 인증</option><option value="Sql">SQL Server 인증</option></select></label>
         <label>로그인 ID<input name="login" autocomplete="off" required></label>
         <label>비밀번호<input type="password" id="dbPassword" autocomplete="new-password" required></label>
+        <label>암호화 (Encryption)<select name="encryption" aria-describedby="optionalWarning">
+          <option value="Mandatory">필수 (Mandatory)</option>
+          <option value="Optional">선택적 (Optional)</option>
+        </select></label>
+        <label class="trust"><input type="checkbox" name="trustServerCertificate" aria-describedby="trustWarning">서버 인증서 신뢰</label>
+        <span class="wide risk" id="optionalWarning" hidden>서버가 암호화를 요구하지 않으면 조회 결과를 포함한 통신이 암호화되지 않을 수 있습니다.</span>
+        <span class="wide risk" id="trustWarning" hidden>서버 인증서 검증을 생략하므로 연결하려는 서버의 신원을 확인할 수 없습니다.</span>
         <label>연결 제한 시간 (초)<input name="connectTimeout" type="number" required min="1" max="300"></label>
         <label>명령 제한 시간 (초)<input name="commandTimeout" type="number" required min="1" max="3600"></label>
       </fieldset>
@@ -57,6 +64,8 @@ function controls() {
   const stored = Boolean(saved());
   $('#dbFields').hidden = stored;
   $('#dbFields').disabled = stored || mock || busy;
+  $('#optionalWarning').hidden = mock || fields.encryption.value !== 'Optional';
+  $('#trustWarning').hidden = mock || !fields.trustServerCertificate.checked;
   $('#rememberBox').hidden = !personal || stored;
   $('#source').disabled = $('#remember').disabled = $('#forget').disabled = busy;
   $('#authHelp').hidden = stored;
@@ -81,7 +90,11 @@ function show(data, initial = false) {
     $('#source').value = data.saved ? 'saved' : 'manual';
     $('#remember').checked = false;
   }
-  for (const [key,value] of Object.entries(s)) fields.namedItem(key).value = value ?? '';
+  for (const [key,value] of Object.entries(s)) {
+    const field = fields.namedItem(key);
+    if (field.type === 'checkbox') field.checked = value;
+    else field.value = value ?? '';
+  }
   password.value = '';
   if (personal) fields.mode.value = 'MSSQL';
   dirty = false;
@@ -94,6 +107,7 @@ function show(data, initial = false) {
   const id = data.test?.identity;
   $('#identity').innerHTML = id ? `<dl class="confirm">${[
     ['환경','MSSQL · 연결 성공'],['서버',id.server],['버전',id.version],['기본 연결 DB',id.database],
+    ['암호화 설정',s.encryption],['서버 인증서 신뢰',s.trustServerCertificate ? 'True · 검증 생략' : 'False'],
     ['SQL 업무 대상 DB',data.targetDatabase],['연결 소요 시간',data.test.ms+' ms']
   ].map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>` : '';
   $('#columns').innerHTML = data.schema ? `
@@ -153,7 +167,8 @@ form.onsubmit = event => {
   const settings = {};
   for (const key of Object.keys(state.settings)) {
     const field = fields.namedItem(key);
-    settings[key] = field.type === 'number' ? (field.value ? Number(field.value) : null) : field.value.trim();
+    if (field.type === 'checkbox') settings[key] = field.checked;
+    else settings[key] = field.type === 'number' ? (field.value ? Number(field.value) : null) : field.value.trim();
   }
   if (settings.mode === 'MSSQL' && settings.instance && settings.port) {
     notice.textContent = '포트와 인스턴스 중 하나만 입력하세요.';

@@ -1,4 +1,6 @@
 using System.IO.Pipes;
+using System.Security.Cryptography;
+using Microsoft.Data.SqlClient;
 using Account = OperationsLab.Retirement.Account;
 using OperationsLab.Security;
 using Microsoft.Extensions.DependencyInjection;
@@ -604,7 +606,8 @@ Test("Local DPAPI 선택 저장·검증·수정·손상·실패 시 원본 유�
         var fake = new FakeSql();
         var lab = Lab(fake);
         var secret = Guid.NewGuid().ToString();
-        var config = new SaveSettings { Settings=settings with { Auth="Sql",Login="sample" }, Password=secret };
+        var config = new SaveSettings { Settings=settings with { Auth="Sql",Login="sample",
+            Encryption="Optional",TrustServerCertificate=true }, Password=secret };
         var request = new ConnectRequest { Input=config, Remember=true };
         void Connect(ConnectRequest r) => lab.ConnectAsync(r,profile,default).GetAwaiter().GetResult();
         Assert(!profile.Exists && fake.Opens == 0);
@@ -623,6 +626,9 @@ Test("Local DPAPI 선택 저장·검증·수정·손상·실패 시 원본 유�
         fake.Offline = true;
         try { Connect(new() { Input=input,Remember=true }); throw new Exception(); }
         catch (InvalidOperationException) { }
+        var failed = System.Text.Json.JsonSerializer.SerializeToElement(lab.Status()).GetProperty("settings");
+        Assert(fake.Opens == 7 && failed.GetProperty("Encryption").GetString() == "Mandatory"
+            && !failed.GetProperty("TrustServerCertificate").GetBoolean());
         Denied(() => Preview(lab),"스키마");
         fake.Offline = false;
         fake.Incomplete = true;
@@ -639,6 +645,41 @@ Test("Local DPAPI 선택 저장·검증·수정·손상·실패 시 원본 유�
         Assert(fake.Opens == count && lab.IsMock);
         profile.Delete();
         Assert(!profile.Exists);
+    }
+    finally { temp.Delete(true); }
+});
+foreach (var encryption in new[] { "Optional", "Mandatory" })
+foreach (var trust in new[] { false, true })
+    Test($"SqlClient 암호화 {encryption} / 인증서 신뢰 {trust}", () =>
+    {
+        var config = settings with { Auth="Sql", Login="fixture", Encryption=encryption,
+            TrustServerCertificate=trust, ConnectTimeout=19 };
+        using var connection = ConnectionFactory.CreateConnection(config, Guid.NewGuid().ToString(), SqlCatalog.Database);
+        var options = new SqlConnectionStringBuilder(connection.ConnectionString);
+        Assert(options.Encrypt.Equals(encryption == "Optional" ? SqlConnectionEncryptOption.Optional
+            : SqlConnectionEncryptOption.Mandatory) && options.TrustServerCertificate == trust);
+        Assert(!options.Pooling && !options.PersistSecurityInfo && options.ConnectRetryCount == 0
+            && options.InitialCatalog == "LocalDatabase" && options.ConnectTimeout == 19);
+    });
+Test("허용하지 않은 암호화 옵션 거부", () =>
+{
+    foreach (var invalid in new[] { "Strict", "optional", "True", "", null! })
+        Denied(() => ConnectionFactory.CreateConnection(settings with { Encryption=invalid }, null, SqlCatalog.Database), "암호화");
+});
+Test("기존 DPAPI 프로필의 기본값 Mandatory / False", () =>
+{
+    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+    var temp = Directory.CreateTempSubdirectory("lab-legacy-");
+    try
+    {
+        using var account = new Accounts(temp.FullName, true);
+        var legacy = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new {
+            Settings = new { settings.Mode, settings.Server, settings.Port, settings.Instance, settings.Auth,
+                settings.Login, settings.ConnectTimeout, settings.CommandTimeout }, Password = (string?)null });
+        File.WriteAllBytes(Path.Combine(temp.FullName,"connection.dat"),
+            ProtectedData.Protect(legacy, null, DataProtectionScope.CurrentUser));
+        var restored = new ConnectionProfile(temp.FullName).Load().Settings;
+        Assert(restored == settings && restored.Encryption == "Mandatory" && !restored.TrustServerCertificate);
     }
     finally { temp.Delete(true); }
 });

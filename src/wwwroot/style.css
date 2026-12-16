@@ -295,7 +295,7 @@ dialog li+li{margin-top:6px}
 @media(max-width:520px){#who{max-width:54px}header{gap:6px;padding:0 9px}#reset .icon,.mock .icon{display:none}#reset{padding-left:5px}.mock{padding:4px}}
 #account summary{padding:0;font-size:13px}
 .account-form input:not([type=checkbox]){border:1px solid #cbd6e6;border-radius:5px;padding:9px;width:100%;min-width:0}
-#rememberBox label{display:flex;align-items:center;margin-top:15px}
-#remember{width:16px;height:16px;accent-color:var(--blue)}
+#rememberBox label,.config label.trust{display:flex;align-items:center;margin-top:15px}
+#remember,.trust input[type=checkbox]{width:16px;height:16px;accent-color:var(--blue)}
 #chooseProfile{margin-top:12px}
 #forget{color:var(--red)}

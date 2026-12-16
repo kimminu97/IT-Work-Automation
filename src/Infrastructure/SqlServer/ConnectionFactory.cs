@@ -24,7 +24,13 @@ public sealed class ConnectionFactory : ISqlConnectionFactory
         {
             DataSource = address, InitialCatalog = initialCatalog,
             IntegratedSecurity = settings.Auth == "Windows", ConnectTimeout = settings.ConnectTimeout,
-            Encrypt = SqlConnectionEncryptOption.Mandatory, TrustServerCertificate = false,
+            Encrypt = settings.Encryption switch
+            {
+                "Optional" => SqlConnectionEncryptOption.Optional,
+                "Mandatory" => SqlConnectionEncryptOption.Mandatory,
+                _ => throw new InvalidOperationException()
+            },
+            TrustServerCertificate = settings.TrustServerCertificate,
             PersistSecurityInfo = false, Pooling = false, ConnectRetryCount = 0
         };
         if (!options.IntegratedSecurity)

@@ -171,6 +171,8 @@ require('./server.cjs')(async ({password}) => {
     await find('input[name=server]').fill('invalid.example');
     await find('select[name=auth]').selectOption('Sql');
     await find('input[name=login]').fill('test-user');
+    await find('[name=trustServerCertificate]').check();
+    await text('#trustWarning','검증을 생략');
     const sentinel = require('node:crypto').randomUUID();
     await find('#dbPassword').fill(sentinel);
     await click('#apply');
@@ -178,6 +180,9 @@ require('./server.cjs')(async ({password}) => {
     assert.equal(await find('#dbPassword').inputValue(),'');
     const status = await (await context.request.get(base+'/api/settings')).text();
     assert.ok(!status.includes(sentinel) && !status.includes('password'));
+    assert.equal(JSON.parse(status).settings.trustServerCertificate,true);
+    assert.equal(JSON.parse(status).settings.encryption,'Mandatory');
+    assert.ok(await find('[name=trustServerCertificate]').isChecked());
     assert.ok(await page.evaluate(()=>!localStorage.length && !sessionStorage.length));
     await click('[data-page=retirement]');
     await text('#readOnly','변경 기능은 제공되지 않습니다');
