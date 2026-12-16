@@ -136,8 +136,11 @@ public sealed class RetirementService(IRetirementStore store, TimeProvider clock
         if (warnings.Count > 0) return Result(counts.Hr == 0 ? "missing" : "review", string.Join(" ", warnings));
         var hr = data.People[0];
         var account = data.Accounts[0];
-        bool[] matches = [hr.Field025 == "71", hr.Field026 == target.SqlDate(), hr.Field029 == "",
-                          account.Field093 == "", account.Field092 == "N"];
+        // SQL Server can pad an empty CHAR department with spaces. Keep raw values for rechecks.
+        bool EmptyDepartment(string? value) => value == "" ||
+            (sql.Environment == "MSSQL" && value != null && value.All(c => c == ' '));
+        bool[] matches = [hr.Field025 == "71", hr.Field026 == target.SqlDate(), EmptyDepartment(hr.Field029),
+                          EmptyDepartment(account.Field093), account.Field092 == "N"];
         if (matches.All(m => m) && counts.Days == 0)
             return Result("completed", "이미 퇴사 처리된 상태와 일치합니다. 삭제 대상이 없습니다.");
         if (matches.Any(m => m))

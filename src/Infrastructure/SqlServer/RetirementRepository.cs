@@ -16,6 +16,7 @@ public sealed class RetirementRepository(SqlCatalog catalog)
         var plan = catalog.LoadReadOnly(target);
         var runs = new List<QueryRun>();
         var people = new List<Hr>();
+        string? employeeName = null;
         var days = new List<Attendance>();
         var accounts = new List<Account>();
         QueryTrace Trace() => new(identity.Server, identity.Database, runs.ToArray(), Checks.Warning(schema));
@@ -46,6 +47,8 @@ public sealed class RetirementRepository(SqlCatalog catalog)
                     {
                         case "SelectEmployee.sql":
                             people.Add(new(Get("Field002")!, Get("Field025"), Get("Field026"), Get("Field029")));
+                            if (people.Count == 1 && fields.ContainsKey("Field006"))
+                                employeeName = Get("Field006");
                             break;
                         case "SelectAttendance.sql":
                             days.Add(new(Get("Field052")!, Get("Field050")!));
@@ -66,7 +69,11 @@ public sealed class RetirementRepository(SqlCatalog catalog)
             }
         }
         var data = new Snapshot(people.ToArray(), days.ToArray(), accounts.ToArray(), null);
-        return RetirementService.Describe(target, data, plan) with { Trace = Trace() };
+        return RetirementService.Describe(target, data, plan) with
+        {
+            Trace = Trace(),
+            EmployeeName = people.Count == 1 && !string.IsNullOrWhiteSpace(employeeName) ? employeeName : null
+        };
     }
 
     private static string? Value(DbDataReader reader, int index, string column)

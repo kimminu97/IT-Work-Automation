@@ -36,6 +36,8 @@ public sealed record QueryTrace(string Server, string Database, QueryRun[] Runs,
 public sealed record Review(Target Target, Snapshot Data, string Status, string Message,
                             Counts Planned, Guid? Token, SqlPlan Sql, QueryTrace? Trace = null)
 {
+    // Display only. Keep the optional MSSQL name outside the snapshot used for approval.
+    public string? EmployeeName { get; init; }
     public bool CanSimulate => Sql.Environment == "Mock" && Data.People.Length == 1
         && Data.Accounts.Length == 1 && Status is "ready" or "partial";
 }

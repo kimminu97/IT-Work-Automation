@@ -10,6 +10,12 @@ sealed class FakeSql : ISqlConnectionFactory, ISqlSession
     public readonly List<string> Catalogs = [];
     public bool ShortKeys;
     public string Code = "71";
+    public string? EmployeeName;
+    public bool OmitName;
+    public bool NoDays;
+    public string Department = "";
+    public string MainDepartment = "";
+    public bool FixedSchema;
     public string DateType = "datetime2";
     public bool MissingAccount;
     public bool Offline;
@@ -46,7 +52,13 @@ sealed class FakeSql : ISqlConnectionFactory, ISqlSession
             {
                 if (Incomplete && name == "Field050") continue;
                 var source = name[0] switch { 'B' => "Personnel", 'J' => "Attendance", _ => "Accounts" };
-                if (ShortKeys && name is "Field002" or "Field052" or "Field085")
+                if (FixedSchema && name is "Field026" or "Field050")
+                    table.Rows.Add(source,name,"decimal",null,"8","0",null,"NO");
+                else if (FixedSchema)
+                    table.Rows.Add(source,name,name == "Field085" ? "varchar" : "char",
+                        name switch { "Field085"=>"20", "Field002" or "Field052"=>"7", "Field025"=>"2", "Field092"=>"1", _=>"6" },
+                        null,null,null,"NO");
+                else if (ShortKeys && name is "Field002" or "Field052" or "Field085")
                     table.Rows.Add(source,name,"varchar",name == "Field085" ? "8" : "7",null,null,null,"NO");
                 else
                     table.Rows.Add(source,name,name == "Field050" ? DateType : "nvarchar","16",null,null,"3","YES");
@@ -65,18 +77,22 @@ sealed class FakeSql : ISqlConnectionFactory, ISqlSession
         else if (command.CommandText.Contains("Personnel"))
         {
             Columns("Field025","Field026","Field029","Field002","Field025","Secret");
-            table.Rows.Add(Code,"20260331","","0001009","wrong","do-not-return");
+            if (FixedSchema) table.Columns["Field026"]!.DataType = typeof(decimal);
+            if (!OmitName) table.Columns.Add("Field006");
+            var row = table.Rows.Add(Code,"20260331",Department,"0001009","wrong","do-not-return");
+            if (!OmitName && EmployeeName != null) row["Field006"] = EmployeeName;
         }
         else if (command.CommandText.Contains("Attendance"))
         {
             if (FailAttendance) throw new InvalidOperationException("do-not-return");
             Columns("Field052","Field050","PRIVATE");
-            table.Rows.Add("0001009","2026-03-31 12:00:00","do-not-return");
+            if (FixedSchema) table.Columns["Field050"]!.DataType = typeof(decimal);
+            if (!NoDays) table.Rows.Add("0001009",FixedSchema ? "20260401" : "2026-03-31 12:00:00","do-not-return");
         }
         else if (command.CommandText.Contains("Accounts"))
         {
             Columns("Field093","Field092","Field085","Field092","PASSWORD");
-            if (!MissingAccount) table.Rows.Add("","N","M0001009","wrong","do-not-return");
+            if (!MissingAccount) table.Rows.Add(MainDepartment,"N","M0001009","wrong","do-not-return");
         }
         else throw new Exception("unexpected SQL");
         if (ShortKeys && command.Parameters.Count > 0)

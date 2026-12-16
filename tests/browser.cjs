@@ -37,6 +37,11 @@ require('./server.cjs')(async ({password}) => {
     assert.equal((await reset()).status(),200);
     await page.goto(base);
     await text('.profile','M9901001');
+    const profileField = label => find('.profile dl div').filter({has:page.getByText(label,{exact:true})}).locator('dd');
+    assert.equal(await profileField('사원명').innerText(),'김하늘');
+    assert.equal(await profileField('매장코드').innerText(),'D102');
+    assert.equal(await profileField('인사발령코드').innerText(),'01');
+    assert.equal(await find('.profile dt').filter({hasText:'매장명'}).count(),0);
     assert.equal(await find('.attendance tbody tr').count(),5);
     assert.ok(await find('#execute').isDisabled());
     await click('.sql > summary');
@@ -212,6 +217,8 @@ require('./server.cjs')(async ({password}) => {
     await find('#retireDate').fill(target.retireDate);
     await click('#search .primary');
     await text('.profile','미확인');
+    assert.equal(await profileField('사원명').innerText(),'미확인');
+    assert.equal(await profileField('인사발령코드').innerText(),'[71]퇴사');
     await text('.attendance','시간이 포함');
     await text('.attendance','12:00:00');
     await click('.sql > summary');
@@ -223,6 +230,28 @@ require('./server.cjs')(async ({password}) => {
     await text('.writes','미실행');
     await text('.sql-meta','fixture');
     assert.ok(await find('#execute').isDisabled());
+    const hr = sample.data.people[0];
+    hr.Field026 = '20260115';
+    for (const [primary,secondary,expected,code,label] of [
+      ['001234','009876','001234','60','[60]재직'],
+      ['      ','000042','000042','ZX','ZX'],
+      ['','      ','','71','[71]퇴사']
+    ]) {
+      hr.Field029 = primary;
+      hr.Field025 = code;
+      sample.data.accounts[0].Field093 = secondary;
+      sample.employeeName = '가상 직원 '+code;
+      await click('#search .primary');
+      await text('.profile',sample.employeeName);
+      assert.equal(await profileField('매장코드').textContent(),expected);
+      assert.equal(await profileField('인사발령코드').innerText(),label);
+      assert.equal(await profileField('현재 퇴사일').innerText(),'20260115');
+      assert.match(await find('#search label:has(#retireDate)').innerText(),/퇴사일/);
+      const row = column=>find('.details tr').filter({hasText:column}).locator('td');
+      assert.deepEqual(await row('Field026').allTextContents(),['인사발령일','Field026','20260115','','20260331']);
+      assert.deepEqual(await row('Field025').allTextContents(),['인사발령코드','Field025',code,'','71']);
+    }
+    console.log('PASS 사원명·매장코드 우선순위·코드명 및 변경 전후 원본');
     await page.unroute('**/api/retirement/preview');
     console.log('PASS  조회 전용 화면의 실행 정보·변경 미실행 표시 (응답 대역)');
     await click('[data-page=settings]');

@@ -18,7 +18,8 @@ if (args is ["local-browser", var pipeName])
         pipe.WaitForConnectionAsync(timeout.Token).GetAwaiter().GetResult();
         pipe.Write(System.Text.Encoding.UTF8.GetBytes(url));
         pipe.Flush();
-    }, new FakeSql()).GetAwaiter().GetResult();
+    }, new FakeSql { EmployeeName="가상<em>직원</em>", FixedSchema=true, Department="      ",
+        MainDepartment="      ", NoDays=true }).GetAwaiter().GetResult();
     return;
 }
 
@@ -682,6 +683,65 @@ Test("기존 DPAPI 프로필의 기본값 Mandatory / False", () =>
         Assert(restored == settings && restored.Encryption == "Mandatory" && !restored.TrustServerCertificate);
     }
     finally { temp.Delete(true); }
+});
+Test("Field006는 표시 전용이며 결과 비교와 판정에서 제외", () =>
+{
+    var fake = new FakeSql { EmployeeName="가상<em>직원</em>", Code="60", Department="001234", MainDepartment="009999" };
+    var lab = Connected(fake);
+    var first = Preview(lab);
+    fake.EmployeeName = "가상 대체명";
+    var second = Preview(lab);
+    Assert(first.EmployeeName == "가상<em>직원</em>" && second.EmployeeName == fake.EmployeeName);
+    Assert(first.Data.Matches(second.Data) && first.Status == second.Status && first.Planned == second.Planned);
+    Assert(first.Data.People.Single().Field025 == "60" && first.Token == null && !first.CanSimulate);
+    var json = System.Text.Json.JsonSerializer.Serialize(first);
+    Assert(!json.Contains("do-not-return") && !json.Contains("PASSWORD") && !json.Contains("wrong"));
+});
+Test("Field006 누락·NULL·빈 문자열·공백이면 이름 없음", () =>
+{
+    foreach (var fake in new[] { new FakeSql { OmitName=true }, new FakeSql(),
+        new FakeSql { EmployeeName="" }, new FakeSql { EmployeeName="   " } })
+    {
+        var result = Preview(Connected(fake));
+        Assert(result.EmployeeName == null && result.Status == "partial" && result.Trace!.Runs.Length == 3);
+    }
+});
+Test("char(6) 부서코드 공백은 목표 상태에서만 빈 값과 동일", () =>
+{
+    var fake = new FakeSql { FixedSchema=true, NoDays=true };
+    var lab = Connected(fake);
+    var original = Preview(lab);
+    foreach (var hr in new[] { "", "      " })
+    foreach (var account in new[] { "", "      " })
+    {
+        fake.Department = hr;
+        fake.MainDepartment = account;
+        var review = Preview(lab);
+        Assert(review.Status == "completed" && review.Planned == new Counts(1,0,1));
+        Assert(review.Data.People.Single().Field029 == hr && review.Data.Accounts.Single().Field093 == account);
+        Assert(review.Data.Matches(original.Data) == (hr == "" && account == ""));
+    }
+    fake.Department = "001234";
+    Assert(Preview(lab).Status == "partial");
+    fake.Department = "      ";
+    fake.MainDepartment = "000001";
+    Assert(Preview(lab).Status == "partial");
+});
+Test("decimal(8,0) 퇴사일과 잔여 근태·다른 입력일 판정 유지", () =>
+{
+    var fake = new FakeSql { FixedSchema=true, Department="      ", MainDepartment="      " };
+    var lab = Connected(fake);
+    var result = Preview(lab);
+    Assert(result.Status == "partial" && result.Data.Days.Single().Field050 == "20260401");
+    Assert(result.Data.People.Single().Field026 == "20260331");
+    var date = fake.Commands[5].Args[1];
+    Assert(date.SqlDbType == System.Data.SqlDbType.Decimal && date.Precision == 8 && date.Scale == 0 &&
+        (decimal)date.Value == 20260331m);
+    Assert((string)fake.Commands[4].Args[0].Value == "0001009" && (string)fake.Commands[6].Args[0].Value == "M0001009");
+    fake.NoDays = true;
+    var other = lab.PreviewAsync(target with { RetireDate="2026-04-01" },default).GetAwaiter().GetResult();
+    Assert(other.Status == "partial" && other.Planned.Days == 0);
+    Assert(Preview(lab).Status == "completed");
 });
 Console.WriteLine($"{passed} tests passed");
 

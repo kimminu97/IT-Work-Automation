@@ -2,13 +2,17 @@ import { icon, esc, format } from '../ui.js';
 
 const badge = (text, color) => `<span class="badge ${color}">${text}</span>`;
 
-function profile({ target, data, status, sql }) {
+function profile({ target, data, status, sql, employeeName }) {
   const hr = data.people.length === 1 ? data.people[0] : null;
   const account = data.accounts.length === 1 ? data.accounts[0] : null;
+  const name = employeeName ?? data.info?.name;
+  const storeCode = [hr?.Field029, account?.Field093].find(value => value?.trim()) ?? '';
+  const code = hr?.Field025;
+  const codeLabel = code === '60' ? '[60]재직' : code === '71' ? '[71]퇴사' : code ?? 'NULL';
   const fields = [
-    ['사원번호', esc(hr?.Field002 ?? target.empNo)], ['사원명', esc(data.info?.name ?? '미확인')],
-    ['매장명', esc(data.info?.store ?? '미확인')],
-    ['인사발령코드', hr ? badge(esc(hr.Field025 ?? 'NULL'), 'gray') : '확인 필요'],
+    ['사원번호', esc(hr?.Field002 ?? target.empNo)], ['사원명', esc(name?.trim() ? name : '미확인')],
+    ['매장코드', esc(storeCode)],
+    ['인사발령코드', hr ? badge(esc(codeLabel), 'gray') : '확인 필요'],
     ['현재 퇴사일', hr ? esc(hr.Field026 === '' ? '빈 문자열' : hr.Field026 ?? 'NULL') : '—'],
     ['IT 계정 ID', esc(account?.Field085 ?? sql.bindings.userId)],
     ['계정 사용 여부', account ? badge(esc(account.Field092 ?? 'NULL'), 'gray') : '확인 필요']
@@ -44,7 +48,7 @@ function details({ data, sql, trace }, ready) {
   const empty = '<span class="empty">빈 문자열</span>';
   const personnel = data.people.map((hr,i) => table('인사정보' + (data.people.length>1?' '+(i+1):''), [
     ['인사발령코드','Field025',hr.Field025,'71'],
-    ['퇴사일','Field026',hr.Field026,esc(sql.bindings.retireDate)],
+    [ready ? '인사발령일' : '퇴사일','Field026',hr.Field026,esc(sql.bindings.retireDate)],
     ['부서코드','Field029',hr.Field029,empty]
   ], ready)).join('') || '<p class="card absent">인사정보 조회 결과 없음</p>';
   const account = data.accounts.map((acct,i) => table('IT 계정' + (data.accounts.length>1?' '+(i+1):''), [

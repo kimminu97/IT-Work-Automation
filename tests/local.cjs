@@ -120,6 +120,27 @@ async function main() {
     assert.equal(data.settings.encryption,'Optional');
     assert.equal(data.settings.trustServerCertificate,false);
     assert.equal(await find('#dbPassword').inputValue(),'');
+    stage = 'FakeSql profile';
+    await click('[data-page=retirement]');
+    await find('#empNo').fill('0001009');
+    await find('#retireDate').fill('2026-03-31');
+    const response = page.waitForResponse(r=>r.url()===base+'/api/retirement/preview');
+    await click('#search .primary');
+    const review = await (await response).json();
+    assert.equal(review.employeeName,'가상<em>직원</em>');
+    assert.equal(review.status,'completed');
+    assert.equal(review.token,null);
+    assert.equal(review.data.people[0].Field029,'      ');
+    assert.equal(review.data.accounts[0].Field093,'      ');
+    assert.ok(!JSON.stringify(review).includes('do-not-return'));
+    await text('.profile','가상<em>직원</em>');
+    assert.equal(await find('.profile em').count(),0);
+    assert.equal(await find('.profile dl div').filter({hasText:'매장코드'}).locator('dd').textContent(),'');
+    await text('.profile','[71]퇴사');
+    await text('#notice','이미 퇴사');
+    await click('[data-page=settings]');
+    console.log('PASS FakeSql Field006 escaping, blank CHAR codes and completed status');
+    stage = 'connect';
     assert.ok(!JSON.stringify(await ctx.cookies()).includes(secret));
     assert.ok(await page.evaluate(()=>!localStorage.length && !sessionStorage.length));
     const acl = spawnSync('powershell.exe',['-NoProfile','-Command',`
@@ -132,7 +153,7 @@ async function main() {
     assert.equal(acl.status,0);
     const encrypted = fs.readFileSync(file);
     const history = fs.readFileSync(path.join(folder,'security.jsonl'),'utf8');
-    for (const item of [secret,key,'test-login','fixture.invalid','Data Source=']) {
+    for (const item of [secret,key,'test-login','fixture.invalid','Data Source=',review.employeeName]) {
       assert.ok(!encrypted.includes(item) && !history.includes(item) && !output.includes(item));
     }
     for (const route of ['retirement/approve','retirement/execute','mock/reset'])
