@@ -37,7 +37,7 @@ public sealed class RetirementRepository(SqlCatalog catalog)
                 await using var reader = await session.ReadAsync(command, ct);
                 var fields = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < reader.FieldCount; i++)
-                    fields.TryAdd(reader.GetName(i), i); // explicit projection wins over *
+                    fields.TryAdd(reader.GetName(i), i); // Keep the first occurrence for duplicate names.
                 string? Get(string column) => Value(reader, fields[column], column);
                 int count = 0;
                 while (await reader.ReadAsync(ct))

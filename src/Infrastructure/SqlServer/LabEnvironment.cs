@@ -15,7 +15,10 @@ public sealed class LabEnvironment(RetirementService mock, ISqlConnectionFactory
     private ColumnInfo[]? schema;
     public Guid Revision { get; private set; } = Guid.NewGuid();
     public bool IsMock => settings.Mode == "Mock";
-    public object Status() => new { settings, revision = Revision, test, schema, warning = Checks.Warning(schema) };
+    public object Status() => new { settings, targetDatabase = SqlCatalog.Database, revision = Revision, test, schema, warning = Checks.Warning(schema) };
+
+    private Task<ISqlSession> OpenITAsync(CancellationToken ct) =>
+        factory.OpenAsync(settings, password, SqlCatalog.Database, ct);
 
     public void Apply(SaveSettings input)
     {
@@ -44,18 +47,18 @@ public sealed class LabEnvironment(RetirementService mock, ISqlConnectionFactory
         if (IsMock) throw new OperationError("MSSQL 설정을 먼저 적용하세요.");
         ClearConnection();
         var timer = Stopwatch.StartNew();
-        await using var session = await factory.OpenAsync(settings, password, ct);
-        var identity = await checks.Identify(session, settings.CommandTimeout, ct);
+        await using var session = await OpenITAsync(ct);
+        var identity = await Verify(session, ct);
         test = new(identity, timer.ElapsedMilliseconds);
     }
 
     private async Task<ServerIdentity> Verify(ISqlSession session, CancellationToken ct)
     {
         var identity = await checks.Identify(session, settings.CommandTimeout, ct);
-        if (identity != test?.Identity)
+        if (identity.Database != SqlCatalog.Database || (test != null && identity != test.Identity))
         {
             ClearConnection();
-            throw new OperationError("연결된 서버 또는 DB가 달라졌습니다. 연결 테스트와 스키마 확인을 다시 진행하세요.");
+            throw new OperationError($"연결된 서버 또는 DB가 달라졌습니다. 기본 DB가 {SqlCatalog.Database}인지 확인하고 연결 테스트와 스키마 확인을 다시 진행하세요.");
         }
         return identity;
     }
@@ -65,7 +68,7 @@ public sealed class LabEnvironment(RetirementService mock, ISqlConnectionFactory
         if (test == null) throw new OperationError("먼저 연결 테스트를 완료하세요.");
         schema = null;
         Revision = Guid.NewGuid();
-        await using var session = await factory.OpenAsync(settings, password, ct);
+        await using var session = await OpenITAsync(ct);
         await Verify(session, ct);
         schema = await checks.Schema(session, settings.CommandTimeout, ct);
     }
@@ -76,7 +79,7 @@ public sealed class LabEnvironment(RetirementService mock, ISqlConnectionFactory
         if (test == null || schema == null)
             throw new OperationError("환경 설정에서 연결 테스트와 스키마 확인을 완료하세요.");
         target.Validate(mock: false);
-        await using var session = await factory.OpenAsync(settings, password, ct);
+        await using var session = await OpenITAsync(ct);
         var identity = await Verify(session, ct);
         return await repository.ReadAsync(session, identity, schema, settings.CommandTimeout, target, ct);
     }

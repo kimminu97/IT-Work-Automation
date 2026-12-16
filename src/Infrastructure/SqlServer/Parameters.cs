@@ -13,7 +13,7 @@ public static class Parameters
         {
             "@EmpNo" => (table == "dbo.Personnel" ? "Field002" : "Field052", values.EmpNo),
             "@UserId" => ("Field085", values.UserId),
-            "@RetireDate" => ("Field050", values.RetireDate),
+            "@RetireDate" when table == "dbo.Attendance" => ("Field050", values.RetireDate),
             _ => throw new OperationError("등록되지 않은 파라미터입니다.")
         };
         var meta = schema.Single(c => "dbo." + c.Table == table && c.Column == column);
@@ -30,6 +30,10 @@ public static class Parameters
             "smalldatetime" when name == "@RetireDate" => SqlDbType.SmallDateTime,
             _ => throw new OperationError($"{column} 자료형에 대한 바인딩 검토가 필요합니다.")
         };
+        if (name is "@EmpNo" or "@UserId" &&
+            type is SqlDbType.Char or SqlDbType.VarChar or SqlDbType.NChar or SqlDbType.NVarChar)
+            return BindLookup(name, value, type, meta.Length);
+
         var parameter = new SqlParameter(name, type);
         if (type is SqlDbType.Char or SqlDbType.VarChar or SqlDbType.NChar or SqlDbType.NVarChar)
         {
@@ -60,6 +64,24 @@ public static class Parameters
             catch (OverflowException) { throw new OperationError($"{column}의 숫자 범위를 확인하세요."); }
         }
         return parameter;
+    }
+
+    private static SqlParameter BindLookup(string name, string value, SqlDbType type, int? length)
+    {
+        if (length is null or 0 or < -1 || string.IsNullOrWhiteSpace(value))
+            throw new OperationError($"{name} 입력값과 컬럼 길이를 확인하세요.");
+
+        bool unicode = type is SqlDbType.NChar or SqlDbType.NVarChar;
+        // VARCHAR uses the server code page. Without it we cannot guarantee a lossless conversion.
+        if (!unicode && !System.Text.Ascii.IsValid(value))
+            throw new OperationError($"{name}의 비ASCII 문자를 보존할 수 있는지 VARCHAR 코드 페이지 확인이 필요합니다.");
+
+        int minimum = name == "@UserId" ? 33 : 32;
+        int size = Math.Max(minimum, Math.Max(length.Value, value.Length));
+        if (length == -1 || size > (unicode ? 4000 : 8000)) size = -1;
+        if (size != -1 && size < value.Length)
+            throw new OperationError($"{name} 입력값을 자르지 않고 전달할 수 없습니다.");
+        return new SqlParameter(name, unicode ? SqlDbType.NVarChar : SqlDbType.VarChar, size) { Value = value };
     }
 
     public static string Describe(SqlParameter p)

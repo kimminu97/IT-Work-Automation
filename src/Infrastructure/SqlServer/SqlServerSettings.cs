@@ -3,18 +3,18 @@ using OperationsLab.Retirement;
 namespace OperationsLab.Infrastructure.SqlServer;
 
 public sealed record SqlServerSettings(string Mode = "Mock", string Server = "", int? Port = null,
-    string Instance = "", string Database = "LocalDatabase", string Auth = "Windows",
+    string Instance = "", string Auth = "Windows",
     string Login = "", int ConnectTimeout = 10, int CommandTimeout = 30)
 {
     public void Validate(string? password)
     {
         if (Mode == "Mock") return;
-        if (Mode != "MSSQL" || string.IsNullOrWhiteSpace(Server) || string.IsNullOrWhiteSpace(Database)
+        if (Mode != "MSSQL" || string.IsNullOrWhiteSpace(Server)
             || Server.IndexOfAny([';', ',', '\\', '/', '=']) >= 0 || Instance is null
             || Instance.IndexOfAny([';', ',', '\\', '/', '=']) >= 0 || Port is < 1 or > 65535
             || Port != null && Instance.Length != 0 || Auth is not ("Windows" or "Sql")
             || ConnectTimeout is < 1 or > 300 || CommandTimeout is < 1 or > 3600)
-            throw new OperationError("서버, 포트 또는 인스턴스, DB, 인증과 제한 시간을 확인하세요.", 400);
+            throw new OperationError("서버, 포트 또는 인스턴스, 인증과 제한 시간을 확인하세요.", 400);
         if (Auth == "Sql" && (string.IsNullOrWhiteSpace(Login) || string.IsNullOrEmpty(password)))
             throw new OperationError("SQL Server 로그인 ID와 비밀번호를 입력하세요.", 400);
     }

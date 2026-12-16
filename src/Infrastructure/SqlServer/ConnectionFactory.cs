@@ -10,19 +10,19 @@ public interface ISqlSession : IAsyncDisposable
 
 public interface ISqlConnectionFactory
 {
-    Task<ISqlSession> OpenAsync(SqlServerSettings settings, string? password, CancellationToken ct);
+    Task<ISqlSession> OpenAsync(SqlServerSettings settings, string? password, string initialCatalog, CancellationToken ct);
 }
 
 public sealed class ConnectionFactory : ISqlConnectionFactory
 {
-    public async Task<ISqlSession> OpenAsync(SqlServerSettings settings, string? password, CancellationToken ct)
+    public static SqlConnection CreateConnection(SqlServerSettings settings, string? password, string initialCatalog)
     {
         settings.Validate(password);
         var address = settings.Server + (settings.Port != null ? "," + settings.Port :
             settings.Instance.Length > 0 ? "\\" + settings.Instance : "");
         var options = new SqlConnectionStringBuilder
         {
-            DataSource = address, InitialCatalog = settings.Database,
+            DataSource = address, InitialCatalog = initialCatalog,
             IntegratedSecurity = settings.Auth == "Windows", ConnectTimeout = settings.ConnectTimeout,
             Encrypt = SqlConnectionEncryptOption.Mandatory, TrustServerCertificate = false,
             PersistSecurityInfo = false, Pooling = false, ConnectRetryCount = 0
@@ -32,7 +32,12 @@ public sealed class ConnectionFactory : ISqlConnectionFactory
             options.UserID = settings.Login;
             options.Password = password!;
         }
-        var connection = new SqlConnection(options.ConnectionString);
+        return new SqlConnection(options.ConnectionString);
+    }
+
+    public async Task<ISqlSession> OpenAsync(SqlServerSettings settings, string? password, string initialCatalog, CancellationToken ct)
+    {
+        var connection = CreateConnection(settings, password, initialCatalog);
         try
         {
             await connection.OpenAsync(ct);

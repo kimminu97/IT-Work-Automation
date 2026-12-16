@@ -158,6 +158,10 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     const ticket = await preview();
     const approved = await (await post('approve',{...approve,token:ticket.token})).json();
     await click('[data-page=settings]');
+    await text('#targetDatabase','LocalDatabase');
+    assert.equal(await find('input[name=database]').count(),0);
+    const injected = await context.request.post(base+'/api/settings',{data:{settings:{mode:'Mock',database:'other'}}});
+    assert.equal(injected.status(),400);
     await find('select[name=mode]').selectOption('MSSQL');
     await find('input[name=server]').fill('invalid.example');
     await find('select[name=auth]').selectOption('Sql');
@@ -188,8 +192,8 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     sample.status = 'partial';
     sample.message = '일부 항목이 이미 목표 값입니다.';
     sample.trace = {
-      server:'fixture',database:'default',warning:'Field050에 시간이 포함됩니다.',
-      runs:reads.map((file,i)=>({file,parameters:['@EmpNo = 9901001 (NVarChar(16))'],rows:i===1?5:1,ms:i+1,success:true}))
+      server:'fixture',database:'LocalDatabase',warning:'Field050에 시간이 포함됩니다.',
+      runs:reads.map((file,i)=>({file,parameters:[i === 2 ? '@UserId = M9901001 (NVarChar(33))' : '@EmpNo = 9901001 (NVarChar(32))'],rows:i===1?5:1,ms:i+1,success:true}))
     };
     sample.data.info = null;
     sample.data.people[0].Field025 = '71';
@@ -203,7 +207,10 @@ const browserName = process.env.BROWSER_CHANNEL || 'chrome';
     await text('.attendance','12:00:00');
     await click('.sql > summary');
     await text('.reads','성공 · 5건');
-    await text('.reads','NVarChar(16)');
+    await text('.reads','NVarChar(32)');
+    await text('.reads','NVarChar(33)');
+    await text('.sql-meta','기본 연결 DB LocalDatabase');
+    await text('.sql-meta','SQL 업무 대상 DB LocalDatabase');
     await text('.writes','미실행');
     await text('.sql-meta','fixture');
     assert.ok(await find('#execute').isDisabled());

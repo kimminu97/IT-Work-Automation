@@ -13,7 +13,7 @@ panel.innerHTML = `
         <label class="wide">SQL Server 주소<input name="server" required placeholder="인스턴스와 포트는 아래에 별도 입력"></label>
         <label>포트<input type="number" name="port" min="1" max="65535" placeholder="선택 사항"></label>
         <label>인스턴스<input name="instance" placeholder="포트와 택일"></label>
-        <label>연결 데이터베이스<input name="database" required></label>
+        <label>IT 기본 DB<output id="targetDatabase"></output></label>
         <label>인증 방식<select name="auth"><option value="Windows">Windows 인증</option><option value="Sql">SQL Server 인증</option></select></label>
         <label>로그인 ID<input name="login" autocomplete="off" required></label>
         <label>비밀번호<input type="password" id="dbPassword" autocomplete="new-password" required></label>
@@ -26,7 +26,7 @@ panel.innerHTML = `
     </form>
     <section class="card">
       <h2>${icon('panel')} 연결 및 스키마 확인</h2>
-      <p>업무 SQL 대상은 <b>LocalDatabase.dbo</b>로 고정됩니다. 기본 DB를 변경해도 대상은 바뀌지 않습니다.</p>
+      <p>연결 테스트, 스키마 확인, 퇴사자 조회는 모두 IT 기본 DB에서 진행합니다.</p>
       <div class="config-actions"><button class="outline" id="testConnection">1. 연결 테스트</button><button class="outline" id="checkSchema">2. 스키마 확인</button></div>
       <div id="configStatus" role="status"></div>
       <div id="identity"></div><div id="columns"></div>
@@ -58,6 +58,7 @@ function show(data, initial = false) {
   state = data;
   setRevision(data.revision);
   const s = data.settings;
+  $('#targetDatabase').textContent = data.targetDatabase;
   for (const [key,value] of Object.entries(s)) fields.namedItem(key).value = value ?? '';
   password.value = '';
   dirty = false;
@@ -67,8 +68,8 @@ function show(data, initial = false) {
   start(s.mode,initial);
   const id = data.test?.identity;
   $('#identity').innerHTML = id ? `<dl class="confirm">${[
-    ['환경','MSSQL · 연결 성공'],['서버',id.server],['버전',id.version],['현재 DB',id.database],
-    ['업무 대상','LocalDatabase'],['연결 소요 시간',data.test.ms+' ms']
+    ['환경','MSSQL · 연결 성공'],['서버',id.server],['버전',id.version],['기본 연결 DB',id.database],
+    ['SQL 업무 대상 DB',data.targetDatabase],['연결 소요 시간',data.test.ms+' ms']
   ].map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>` : '';
   $('#columns').innerHTML = data.schema ? `
     ${data.warning ? '<p class="risk">'+esc(data.warning)+'</p>' : ''}

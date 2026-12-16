@@ -164,9 +164,11 @@ Test("빌드 출력의 6개 파일과 미리보기 원문 일치", () =>
     foreach (var step in steps)
         Assert(step.Text == File.ReadAllText(Path.Combine(directory,step.File)));
 });
-Test("Original.sql의 모든 문장과 정확히 일치", () =>
+Test("Original.sql에서 승인된 두 SELECT 목록만 변경", () =>
 {
-    var reference = File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"Reference","Original.sql")).Trim();
+    var reference = File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"Reference","Original.sql")).Trim()
+        .Replace("SELECT Field025, Field026, Field029, *\n", "SELECT *\n")
+        .Replace("SELECT Field093, Field092, *\n", "SELECT *\n");
     var sql = catalog.Load(normal);
     var statements = sql.Reads.Zip(sql.Writes).SelectMany(pair => new[]{pair.First, pair.Second});
     Assert(string.Join("\n\n",statements.Select(s => s.Text.TrimEnd())) == reference);
@@ -332,7 +334,7 @@ Test("검증된 조회 원문 3개와 SqlCommand, 파라미터·선행 0·날짜
         Assert(args.Select(p => p.ParameterName).SequenceEqual(step.Parameters));
         Assert(!text.Contains(target.EmpNo));
     }
-    Assert((string)reads[0].Args[0].Value == "0001009" && reads[0].Args[0].Size == 16);
+    Assert((string)reads[0].Args[0].Value == "0001009" && reads[0].Args[0].Size == 32);
     Assert((string)reads[2].Args[0].Value == "M0001009");
     Assert(reads[1].Args[1].SqlDbType == System.Data.SqlDbType.DateTime2
         && (DateTime)reads[1].Args[1].Value == new DateTime(2026,3,31));
@@ -403,6 +405,72 @@ Test("Mock 부분 처리 경고 및 같은 대상 재실행 방지", () =>
     var partial = normal with { EmpNo = "9901007" };
     Assert(service.Preview(partial).Status == "partial");
     Assert(Run(partial).Actual.Days == 5 && service.Preview(partial).Token == null);
+});
+Test("IT 연결 테스트·스키마·조회가 동일한 InitialCatalog 사용", () =>
+{
+    var fake = new FakeSql();
+    var result = Preview(Connected(fake));
+    Assert(fake.Catalogs.SequenceEqual(["LocalDatabase","LocalDatabase","LocalDatabase"]));
+    using var unopened = ConnectionFactory.CreateConnection(settings, null, fake.Catalogs[0]);
+    Assert(unopened.State == System.Data.ConnectionState.Closed && unopened.Database == "LocalDatabase");
+    Assert(result.Sql.Database == unopened.Database && result.Trace!.Database == unopened.Database);
+});
+Test("첫 연결부터 잘못된 기본 DB 거부", () =>
+{
+    var fake = new FakeSql { Database = "other" };
+    var lab = Lab(fake);
+    lab.Apply(input);
+    Denied(() => lab.TestAsync(default).GetAwaiter().GetResult(),"LocalDatabase");
+    Denied(() => lab.CheckSchemaAsync(default).GetAwaiter().GetResult(),"연결 테스트");
+    Assert(fake.Commands.Count == 1);
+});
+Test("VARCHAR(7) 오입력이 기존 사원번호로 잘리지 않고 세 조회 모두 0건", () =>
+{
+    var fake = new FakeSql { ShortKeys = true };
+    var lab = Connected(fake);
+    var match = Preview(lab);
+    Assert(match.Data.People.Single() == new Hr("0001009","71","20260331","D201"));
+    Assert(match.Data.Accounts.Single() == new Account("M0001009","D201","N"));
+    Assert(match.Data.Info == null && !System.Text.Json.JsonSerializer.Serialize(match).Contains("do-not-return"));
+    const string typo = "00010098";
+    var result = lab.PreviewAsync(new(typo,target.RetireDate),default).GetAwaiter().GetResult();
+    Assert(result.Status == "missing" && result.Trace!.Runs.All(r => r.Success && r.Rows == 0));
+    var args = fake.Commands.TakeLast(3).Select(c => c.Args[0]).ToArray();
+    Assert(args.Select(p => (string)p.Value).SequenceEqual([typo,typo,"M"+typo]));
+    Assert(args.Select(p => p.Size).SequenceEqual([32,32,33]));
+});
+foreach (var type in new[]{"char","varchar","nchar","nvarchar"})
+    Test($"{type} 조회 키 정상·초과·선행 0·긴 입력·MAX 원문 유지", () =>
+    {
+        var expected = type.StartsWith('n') ? System.Data.SqlDbType.NVarChar : System.Data.SqlDbType.VarChar;
+        foreach (var value in new[] {"2259053","22590538","0259053",new string('0',65)})
+        foreach (var length in new[]{7,64,-1})
+        {
+            var values = new Bindings(value,"20260331","M"+value);
+            ColumnInfo[] cols = [new("Personnel","Field002",type,length,null,null,null,false),
+                                 new("Accounts","Field085",type,length,null,null,null,false)];
+            var emp = Parameters.Bind("@EmpNo","dbo.Personnel",values,cols);
+            var user = Parameters.Bind("@UserId","dbo.Accounts",values,cols);
+            Assert(emp.SqlDbType == expected && user.SqlDbType == expected);
+            Assert((string)emp.Value == value && (string)user.Value == "M"+value);
+            Assert(emp.Size == (length == -1 ? -1 : Math.Max(length, Math.Max(32,value.Length))));
+            Assert(user.Size == (length == -1 ? -1 : Math.Max(length, Math.Max(33,value.Length+1))));
+        }
+    });
+Test("유니코드 입력 보존과 변환 손실·빈 입력 차단", () =>
+{
+    var values = new Bindings("가001","20260331","M가001");
+    var col = new ColumnInfo("Personnel","Field002","nchar",3,null,null,null,false);
+    Assert((string)Parameters.Bind("@EmpNo","dbo.Personnel",values,[col]).Value == values.EmpNo);
+    Denied(() => Parameters.Bind("@EmpNo","dbo.Personnel",values,[col with { Type="varchar" }]),"코드 페이지");
+    Denied(() => (target with { EmpNo=" " }).Validate(false),"입력");
+});
+Test("Phase 3 변경문 3개 개별 SHA-256 유지", () =>
+{
+    Assert(catalog.LoadReadOnly(target).Writes.Select(s => s.Hash).SequenceEqual([
+        "B2592074AD77251777687DAFDB6799D1D46534CF120920048A9FB45B47637120",
+        "BC1E0028E5795C27A9E87C5FE990AD3EC395D79A0BE6630452681E4CC2046AB8",
+        "A0AF9D8D19AC703DF2E72AE7773D26AFB65588438D4E941088AFF6B3066216DE"]));
 });
 Console.WriteLine($"{passed} tests passed");
 

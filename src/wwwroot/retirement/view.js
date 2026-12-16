@@ -79,7 +79,7 @@ function sqlPanel({ sql, planned, status, trace }) {
   return `<details class="card sql" ${status === 'failed' ? 'open' : ''}>
     <summary>${icon('code')} ${trace ? '조회 SQL 실행 내역 및 변경 미리보기' : 'SQL 미리보기'} ${icon('down')}</summary>
     <div class="sql-meta">
-      <b>${esc(sql.database)} · ${esc(sql.environment)} 모드</b> · ${trace ? '서버 '+esc(trace.server)+' · 현재 DB '+esc(trace.database) : 'Mock은 아래 T-SQL을 실행하지 않습니다.'}
+      <b>SQL 업무 대상 DB ${esc(sql.database)} · ${esc(sql.environment)} 모드</b> · ${trace ? '서버 '+esc(trace.server)+' · 기본 연결 DB '+esc(trace.database) : 'Mock은 아래 T-SQL을 실행하지 않습니다.'}
       <div>구성 SHA-256 <code>${esc(sql.version)}</code></div>
     </div>
     <div class="params"><span>@EmpNo <b>${esc(values.empNo)}</b></span><span>@RetireDate <b>${esc(values.retireDate)}</b></span>

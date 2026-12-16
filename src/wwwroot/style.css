@@ -58,6 +58,7 @@ header{height:57px;background:white;border-bottom:1px solid var(--line);padding:
 .config :disabled:not(fieldset){background:#f4f6f9;color:#77879e}
 .config fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px;margin:16px 0;border:none;padding:0;min-width:0}
 .config .wide{grid-column:1/-1}
+#targetDatabase{display:flex;align-items:center;height:38px;padding:0 10px;background:#f4f6f9;color:#42546c;border:1px solid var(--line);border-radius:5px}
 .config p,.absent{color:#52637a;font-size:13px;margin-top:8px}
 .absent{padding:18px}
 .config-actions{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0 0}

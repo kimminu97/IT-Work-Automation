@@ -10,9 +10,9 @@ public sealed record SqlPlan(string Environment, string Database, string Version
 
 public sealed class SqlCatalog(string directory)
 {
-    private const string ReadOnlyApproved = "5FC482E226048B92E50D7631BE406BFF85AB563237FEE531A5C8C8926FF9EDCA";
-    private const string Database = "LocalDatabase";
-    private const string Approved = "DA90DA6C9993D79C13128CBFE513C5C645C09496DEF60A91238448E745FB27D5";
+    public const string Database = "LocalDatabase";
+    private const string ReadOnlyApproved = "B4D139716AB4A4F884146C80F405903F3CD755096055E767EFAA06DDCE9541C7";
+    private const string Approved = "6E7178A1A31987A515D905927705EEA396BA306F5DE0E8CB2A3210DFF992E007";
 
     // Approval covers order, role, filename, table, binding names and every byte.
     public SqlPlan Load(Target target) => Load(target, false);
