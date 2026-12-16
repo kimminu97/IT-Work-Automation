@@ -37,8 +37,9 @@ function edit(title, fields, save) {
 export async function identity() {
   await prepareSession();
   me = await api('auth/me');
+  $('#changePassword').hidden = me.local;
   $('#who').textContent = me.display;
-  $('#accountName').textContent = me.display+' · '+me.login;
+  $('#accountName').textContent = me.local ? 'Local · 개인용 실행' : me.display+' · '+me.login;
   $('[data-page=users]').hidden = !me.manager;
   document.addEventListener('click', e=>{ if (!e.target.closest('#account')) $('#account').open = false; });
   $('#logout').onclick = async () => {
@@ -56,6 +57,7 @@ export async function identity() {
     try { if ((await api('auth/me')).id !== me.id) location.reload(); }
     catch { document.body.replaceChildren(); location.replace('/login.html'); }
   },60000);
+  return me.local;
 }
 
 export async function users() {

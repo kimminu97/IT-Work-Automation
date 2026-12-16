@@ -38,6 +38,8 @@ require('./server.cjs')(async ({password,directory,base,start,stop}) => {
     return {call,cookies,refresh,login:async data=>{await call('auth/login',data);await refresh();},
       settings:()=>call('settings'),snapshot:()=>[...cookies.values()].join('; '),token:()=>token};
   }
+  const profile = path.join(directory,'connection.dat');
+  fs.writeFileSync(profile,random());
   const A = await client();
   assert.equal((await fetch(base+'/api/settings',{method:'POST'})).status,401);
   const home = await fetch(base+'/',{redirect:'manual'});
@@ -56,6 +58,10 @@ require('./server.cjs')(async ({password,directory,base,start,stop}) => {
   await A.call('auth/login',member,401);
   await A.login(login);
   const auth = A.snapshot();
+  assert.equal((await A.settings()).saved,false);
+  await A.call('settings/connect',{saved:true},404);
+  await A.call('settings/forget',{confirmed:true},404);
+  assert.ok(fs.existsSync(profile));
   await A.call('settings',undefined,401,{Cookie:'Lab.Login=invalid'});
   await A.call('mock/reset',{},403,{'X-CSRF':'invalid'});
   await A.call('mock/reset',{},403,{'X-CSRF':''});

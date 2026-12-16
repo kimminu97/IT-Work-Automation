@@ -42,7 +42,7 @@ function navigate() {
 $('nav').onclick = e => {
   if (e.target.closest('a') && matchMedia('(max-width: 1000px)').matches) document.body.classList.remove('toggle');
 };
-await identity();
+const personal = await identity();
 window.onhashchange = navigate;
 navigate();
-initialize();
+initialize(personal);

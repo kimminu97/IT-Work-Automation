@@ -13,6 +13,7 @@ sealed class FakeSql : ISqlConnectionFactory, ISqlSession
     public string DateType = "datetime2";
     public bool MissingAccount;
     public bool Offline;
+    public bool Incomplete;
     public bool FailAttendance;
     public int Opens;
     public readonly List<(string Text, SqlParameter[] Args)> Commands = [];
@@ -43,6 +44,7 @@ sealed class FakeSql : ISqlConnectionFactory, ISqlSession
             Columns("Table","Column","Type","Length","Precision","Scale","TimePrecision","Nullable");
             foreach (var name in new[]{"Field002","Field025","Field026","Field029","Field052","Field050","Field085","Field093","Field092"})
             {
+                if (Incomplete && name == "Field050") continue;
                 var source = name[0] switch { 'B' => "Personnel", 'J' => "Attendance", _ => "Accounts" };
                 if (ShortKeys && name is "Field002" or "Field052" or "Field085")
                     table.Rows.Add(source,name,"varchar",name == "Field085" ? "8" : "7",null,null,null,"NO");

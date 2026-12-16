@@ -27,6 +27,7 @@ artifacts/
 users.json*
 users.lock
 security.jsonl*
+connection.dat*
 
 *.sql
 sqltest/

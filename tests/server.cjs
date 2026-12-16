@@ -22,7 +22,7 @@ async function run(test) {
   }
   async function start() {
     await stop();
-    server = spawn(exe,[],{cwd,env,windowsHide:true});
+    server = spawn(exe,['--accounts'],{cwd,env,windowsHide:true});
     server.stdout.on('data',s=>output+=s);
     server.stderr.on('data',s=>output+=s);
     for (let i=0;i<100;i++) {

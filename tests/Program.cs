@@ -1,9 +1,24 @@
+using System.IO.Pipes;
 using Account = OperationsLab.Retirement.Account;
 using OperationsLab.Security;
 using Microsoft.Extensions.DependencyInjection;
 using OperationsLab.Retirement;
 using OperationsLab.Mock;
 using OperationsLab.Infrastructure.SqlServer;
+
+if (args is ["local-browser", var pipeName])
+{
+    using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
+        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+    Environment.ExitCode = LabHost.RunAsync([], url =>
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        pipe.WaitForConnectionAsync(timeout.Token).GetAwaiter().GetResult();
+        pipe.Write(System.Text.Encoding.UTF8.GetBytes(url));
+        pipe.Flush();
+    }, new FakeSql()).GetAwaiter().GetResult();
+    return;
+}
 
 if (args is ["fixture", var path])
 {
@@ -544,11 +559,96 @@ Test("활동 로그 크기 및 최근 100건 제한", () =>
     }
     finally { path.Delete(true); }
 });
+Test("Local 일회용 키 원자적 소비·오류·재사용·만료", () =>
+{
+    var timer = new TestClock();
+    var launch = new LocalLaunch(timer);
+    string key = "";
+    void Capture(string url)
+    {
+        var uri = new Uri(url);
+        Assert(uri.Query == "" && uri.GetLeftPart(UriPartial.Authority) == LocalLaunch.Origin);
+        key = uri.Fragment[1..];
+        Assert(key.Length == 64);
+    }
+    launch.Open(Capture);
+    Assert(!launch.Consume("bad") && !launch.Consume(new string('0', 64)));
+    Assert(Enumerable.Range(0, 20).AsParallel().Count(_ => launch.Consume(key)) == 1);
+    Assert(!launch.Consume(key));
+    launch.Open(Capture);
+    timer.Now = timer.Now.AddSeconds(60);
+    Assert(!launch.Consume(key));
+});
+Test("Local 기존 계정 보존·사용자 파일 없이 시작", () =>
+{
+    var temp = Directory.CreateTempSubdirectory("lab-local-");
+    try
+    {
+        var file = Path.Combine(temp.FullName, "users.json");
+        using (var local = new Accounts(temp.FullName, true))
+            Assert(local.Local is { Manager: false } && !File.Exists(file));
+        File.WriteAllText(file,"unrelated");
+        using (var local = new Accounts(temp.FullName, true))
+            Assert(local.Read().Single() == local.Local);
+        Assert(File.ReadAllText(file) == "unrelated");
+    }
+    finally { temp.Delete(true); }
+});
+Test("Local DPAPI 선택 저장·검증·수정·손상·실패 시 원본 유지", () =>
+{
+    var temp = Directory.CreateTempSubdirectory("lab-profile-");
+    try
+    {
+        using var account = new Accounts(temp.FullName, true);
+        var profile = new ConnectionProfile(temp.FullName);
+        var fake = new FakeSql();
+        var lab = Lab(fake);
+        var secret = Guid.NewGuid().ToString();
+        var config = new SaveSettings { Settings=settings with { Auth="Sql",Login="sample" }, Password=secret };
+        var request = new ConnectRequest { Input=config, Remember=true };
+        void Connect(ConnectRequest r) => lab.ConnectAsync(r,profile,default).GetAwaiter().GetResult();
+        Assert(!profile.Exists && fake.Opens == 0);
+        Connect(new() { Input=config });
+        Assert(!profile.Exists && fake.Opens == 2);
+        Connect(request);
+        var file = Path.Combine(temp.FullName,"connection.dat");
+        var bytes = File.ReadAllBytes(file);
+        Assert(profile.Exists && profile.Load().Password == secret && profile.Load().Settings == config.Settings);
+        Assert(!System.Text.Encoding.UTF8.GetString(bytes).Contains(secret));
+        lab.Disconnect();
+        Assert(lab.IsMock && profile.Exists && fake.Opens == 4);
+        Connect(new() { Saved=true });
+        Assert(fake.Opens == 6 && !lab.IsMock);
+        Denied(() => Connect(new() { Saved=true,Input=input }),"함께");
+        fake.Offline = true;
+        try { Connect(new() { Input=input,Remember=true }); throw new Exception(); }
+        catch (InvalidOperationException) { }
+        Denied(() => Preview(lab),"스키마");
+        fake.Offline = false;
+        fake.Incomplete = true;
+        Denied(() => Connect(new() { Input=input,Remember=true }),"9개");
+        Denied(() => Preview(lab),"스키마");
+        Assert(bytes.SequenceEqual(File.ReadAllBytes(file)));
+        fake.Incomplete = false;
+        Connect(new() { Input=input,Remember=true });
+        Assert(profile.Load().Settings == settings && profile.Load().Password == null);
+        lab.Disconnect();
+        var count = fake.Opens;
+        File.WriteAllText(file, "not encrypted");
+        Denied(() => Connect(new() {Saved=true}),"다시 입력");
+        Assert(fake.Opens == count && lab.IsMock);
+        profile.Delete();
+        Assert(!profile.Exists);
+    }
+    finally { temp.Delete(true); }
+});
 Console.WriteLine($"{passed} tests passed");
 
 sealed class TestClock : TimeProvider
 {
     public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override long GetTimestamp() => Now.Ticks;
     public override DateTimeOffset GetUtcNow() => Now;
 }
 

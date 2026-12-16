@@ -5,7 +5,7 @@ $names = @('SelectEmployee.sql','SelectAttendance.sql','SelectAccount.sql',
            'UpdateEmployee.sql','DeleteAttendance.sql','UpdateAccount.sql')
 $names = @($names | ForEach-Object { "Retirement/Sql/$_" })
 $names += @('Infrastructure/SqlServer/Identity.sql','Infrastructure/SqlServer/Schema.sql')
-$libs = @('Microsoft.Data.SqlClient.dll','runtimes/win/lib/net9.0/Microsoft.Data.SqlClient.dll',
+$libs = @('System.Security.Cryptography.ProtectedData.dll','Microsoft.Data.SqlClient.dll','runtimes/win/lib/net9.0/Microsoft.Data.SqlClient.dll',
           'runtimes/win-x64/native/Microsoft.Data.SqlClient.SNI.dll')
 $expected = @{}
 foreach ($name in $names) {
@@ -31,9 +31,9 @@ if ($Package) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Package).Path)
     try {
-        $blocked = @($archive.Entries | Where-Object { $_.FullName -match '(^|[\\/])(users\.json.*|security\.jsonl.*|users\.lock|appsettings.*\.json|tests|\.local|Original\.sql|OperationsLab\.Tests.*)$' })
+        $blocked = @($archive.Entries | Where-Object { $_.FullName -match '(^|[\\/])(connection\.dat.*|users\.json.*|security\.jsonl.*|users\.lock|appsettings.*\.json|tests|\.local|Original\.sql|OperationsLab\.Tests.*)$' })
         if ($blocked.Count) { throw 'Unexpected account, test or configuration files' }
-        foreach ($asset in 'login.html','login.js','accounts.js','app.js','settings.js','ui.js','index.html','style.css') {
+        foreach ($asset in 'local.html','local.js','login.html','login.js','accounts.js','app.js','settings.js','ui.js','index.html','style.css') {
             if (!($archive.Entries | Where-Object { $_.FullName.Replace('\','/') -eq "release/wwwroot/$asset" })) {
                 throw "Missing asset - $asset"
             }

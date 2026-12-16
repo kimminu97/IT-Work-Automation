@@ -15,7 +15,7 @@ public sealed class LabEnvironment(RetirementService mock, ISqlConnectionFactory
     private ColumnInfo[]? schema;
     public Guid Revision { get; private set; } = Guid.NewGuid();
     public bool IsMock => settings.Mode == "Mock";
-    public object Status() => new { settings, targetDatabase = SqlCatalog.Database, revision = Revision, test, schema, warning = Checks.Warning(schema) };
+    public object Status(bool saved = false) => new { saved, settings, targetDatabase = SqlCatalog.Database, revision = Revision, test, schema, warning = Checks.Warning(schema) };
 
     private Task<ISqlSession> OpenITAsync(CancellationToken ct) =>
         factory.OpenAsync(settings, password, SqlCatalog.Database, ct);
@@ -28,6 +28,25 @@ public sealed class LabEnvironment(RetirementService mock, ISqlConnectionFactory
         password = settings.Auth == "Sql" ? input.Password : null;
         mock.Invalidate();
         ClearConnection();
+    }
+
+    public async Task ConnectAsync(ConnectRequest request, ConnectionProfile profile, CancellationToken ct)
+    {
+        if (request.Saved && (request.Input != null || request.Remember))
+            throw new OperationError("저장 정보와 직접 입력을 함께 사용할 수 없습니다.", 400);
+        if (!request.Saved && request.Input?.Settings?.Mode != "MSSQL")
+            throw new OperationError("MSSQL 접속 정보를 입력하세요.", 400);
+        // A failed profile read must not leave an earlier connection marked ready.
+        ClearConnection();
+        mock.Invalidate();
+        var input = request.Saved ? profile.Load() : request.Input!;
+        if (input.Settings.Auth == "Windows" && (!string.IsNullOrEmpty(input.Password) || !string.IsNullOrEmpty(input.Settings.Login)))
+            throw new OperationError("Windows 인증에는 SQL 계정을 입력할 수 없습니다.", 400);
+        Apply(input);
+        await TestAsync(ct);
+        await CheckSchemaAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        if (request.Remember) profile.Save(input);
     }
 
     public void Disconnect() => Apply(new SaveSettings { Settings = new() });

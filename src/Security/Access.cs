@@ -13,7 +13,7 @@ namespace OperationsLab.Security;
 public static class Access
 {
     private const string Scheme = CookieAuthenticationDefaults.AuthenticationScheme;
-    public static void AddAccess(this IServiceCollection services)
+    public static void AddAccess(this IServiceCollection services, bool personal)
     {
         services.AddSingleton<Sessions>();
         services.AddHostedService(sp => sp.GetRequiredService<Sessions>());
@@ -30,7 +30,7 @@ public static class Access
             options.Cookie.HttpOnly = true;
             options.Cookie.SameSite = SameSiteMode.Strict;
             options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
-            options.ExpireTimeSpan = Sessions.Lifetime;
+            options.ExpireTimeSpan = Sessions.Lifetime(personal);
             options.SlidingExpiration = false;
             options.Events.OnValidatePrincipal = context =>
             {
@@ -46,7 +46,7 @@ public static class Access
                     context.HttpContext.RequestServices.GetRequiredService<Audit>().Write(null, "unauthenticated", false);
                     context.Response.StatusCode = 401;
                 }
-                else context.Response.Redirect("/login.html");
+                else context.Response.Redirect(personal ? "/local.html" : "/login.html");
                 return Task.CompletedTask;
             };
             options.Events.OnRedirectToAccessDenied = context =>
@@ -118,6 +118,12 @@ public static class Access
             try
             {
                 if (sessions.Current(session) is not { } account) { await context.ChallengeAsync(); return; }
+                if (context.RequestServices.GetRequiredService<Accounts>().Local != null &&
+                    (request.Path.StartsWithSegments("/api/users") || request.Path.StartsWithSegments("/api/auth/password")))
+                {
+                    await context.ForbidAsync();
+                    return;
+                }
                 context.Items[typeof(LoginSession)] = session;
                 context.Items[typeof(Account)] = account;
                 if (request.Path.StartsWithSegments("/api/mock") || request.Path.StartsWithSegments("/api/retirement/approve")
@@ -132,16 +138,66 @@ public static class Access
         finally { if (mutation) sessions.Changes.Release(); }
     }
 
+    public sealed class Bootstrap { public string? Key { get; init; } }
     public sealed record Login(string LoginId, string Password);
     public sealed record Change(string Current, string Password);
     public sealed record Registration(string LoginId, string Display, string Password, bool Manager);
     public sealed record Edit(string Display, bool Enabled, bool Manager);
     public sealed record Reset(string Password);
 
-    public static void MapAccess(this WebApplication app, Accounts users, Audit audit)
+    public static void MapAccess(this WebApplication app, Accounts users, Audit audit, LocalLaunch? launch)
     {
         app.MapGet("/api/auth/csrf", (HttpContext ctx, IAntiforgery csrf) =>
             new { signedIn = ctx.User.Identity?.IsAuthenticated == true, token = csrf.GetAndStoreTokens(ctx).RequestToken }).AllowAnonymous();
+
+        async Task<IResult> SignIn(HttpContext ctx, Sessions sessions, Account user, string action)
+        {
+            var session = sessions.Start(user);
+            var identity = new ClaimsIdentity(Scheme);
+            identity.AddClaim(new(ClaimTypes.NameIdentifier, session.Key));
+            if (user.Manager) identity.AddClaim(new("manager", "yes"));
+            try
+            {
+                await ctx.SignInAsync(Scheme, new ClaimsPrincipal(identity),
+                    new AuthenticationProperties { ExpiresUtc = session.Expires, IsPersistent = false });
+                audit.Write(user.Id, action, true);
+            }
+            catch
+            {
+                await sessions.End(session);
+                throw;
+            }
+            return Results.Ok(user.Summary());
+        }
+
+        if (launch != null)
+        {
+            app.MapPost("/api/auth/local", async (Bootstrap input, HttpContext ctx, Sessions sessions) =>
+            {
+                if (ctx.Request.Headers.Origin != LocalLaunch.Origin || ctx.Request.Host.Value != "localhost:5186")
+                    return Results.StatusCode(403);
+                if (!launch.Consume(input.Key))
+                {
+                    audit.Write(null, "local", false);
+                    return Results.Unauthorized();
+                }
+                return await SignIn(ctx, sessions, users.Local!, "local");
+            }).AllowAnonymous();
+        }
+
+        app.MapGet("/api/auth/me", (HttpContext ctx) =>
+        {
+            var user = (Account)ctx.Items[typeof(Account)]!;
+            return new { user.Id, user.Login, user.Display, user.Enabled, user.Manager, local = launch != null };
+        });
+        app.MapPost("/api/auth/logout", async (LoginSession s, Sessions sessions, HttpContext ctx) =>
+        {
+            await sessions.End(s, s);
+            await ctx.SignOutAsync(Scheme);
+            audit.Write(s.Owner, "logout", true);
+            return new { done = true };
+        });
+        if (launch != null) return;
 
         app.MapPost("/api/auth/login", async (Login input, HttpContext ctx, Sessions sessions) =>
         {
@@ -152,32 +208,9 @@ public static class Access
                 audit.Write(null, "login", false);
                 return Results.Unauthorized();
             }
-            var session = sessions.Start(user);
-            var identity = new ClaimsIdentity(Scheme);
-            identity.AddClaim(new(ClaimTypes.NameIdentifier, session.Key));
-            if (user.Manager) identity.AddClaim(new("manager", "yes"));
-            try
-            {
-                await ctx.SignInAsync(Scheme, new ClaimsPrincipal(identity),
-                    new AuthenticationProperties { ExpiresUtc = session.Expires, IsPersistent = false });
-                audit.Write(user.Id, "login", true);
-            }
-            catch
-            {
-                await sessions.End(session);
-                throw;
-            }
-            return Results.Ok(user.Summary());
+            return await SignIn(ctx, sessions, user, "login");
         }).AllowAnonymous().RequireRateLimiting("login");
 
-        app.MapGet("/api/auth/me", (HttpContext ctx) => ((Account)ctx.Items[typeof(Account)]!).Summary());
-        app.MapPost("/api/auth/logout", async (LoginSession s, Sessions sessions, HttpContext ctx) =>
-        {
-            await sessions.End(s, s);
-            await ctx.SignOutAsync(Scheme);
-            audit.Write(s.Owner, "logout", true);
-            return new { done = true };
-        });
         app.MapPost("/api/auth/password", async (Change input, LoginSession s, Sessions sessions, HttpContext ctx) =>
         {
             var account = (Account)ctx.Items[typeof(Account)]!;

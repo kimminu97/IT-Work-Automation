@@ -29,14 +29,14 @@ public sealed class LoginSession
 
 public sealed class Sessions(Accounts users, IServiceProvider services, TimeProvider clock) : BackgroundService
 {
-    public static readonly TimeSpan Lifetime = TimeSpan.FromHours(8);
+    public static TimeSpan Lifetime(bool personal) => TimeSpan.FromHours(personal ? 24 : 8);
     private readonly ConcurrentDictionary<string, LoginSession> active = new();
     // Acquire before any session gate for account mutations, including login.
     public SemaphoreSlim Changes { get; } = new(1, 1);
 
     public LoginSession Start(Account user)
     {
-        var session = new LoginSession(user, clock.GetUtcNow() + Lifetime, services);
+        var session = new LoginSession(user, clock.GetUtcNow() + Lifetime(users.Local != null), services);
         if (!active.TryAdd(session.Key, session)) throw new InvalidOperationException();
         return session;
     }

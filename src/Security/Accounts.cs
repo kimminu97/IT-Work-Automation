@@ -23,7 +23,9 @@ public sealed class Accounts : IDisposable
     private readonly PasswordHasher<Account> hasher = new();
     private readonly string dummy;
 
-    public Accounts(string directory)
+    public Account? Local { get; }
+
+    public Accounts(string directory, bool personal = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         var folder = new DirectoryInfo(directory);
@@ -43,6 +45,14 @@ public sealed class Accounts : IDisposable
         lease = new(Path.Combine(directory, "users.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         file = Path.Combine(directory, "users.json");
         marker = file + ".initialized";
+        if (personal)
+        {
+            // Stable per-Windows-user audit identifier. Never persisted as a login account.
+            var sid = System.Text.Encoding.UTF8.GetBytes(identity.User!.Value);
+            var owner = new Guid(SHA256.HashData(sid).AsSpan(0, 16));
+            var now = DateTimeOffset.UtcNow;
+            Local = new(owner, "Local", "Local", "", true, false, now, now, Guid.NewGuid());
+        }
         dummy = hasher.HashPassword(null!, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
     }
 
@@ -57,6 +67,7 @@ public sealed class Accounts : IDisposable
     {
         lock (gate)
         {
+            if (Local != null) return [Local];
             if (!File.Exists(marker)) throw new InvalidDataException();
             var rows = JsonSerializer.Deserialize<Account[]>(File.ReadAllBytes(file))
                 ?? throw new InvalidDataException();
@@ -73,6 +84,7 @@ public sealed class Accounts : IDisposable
 
     private void Save(Account[] rows)
     {
+        if (Local != null) throw new InvalidOperationException();
         var temp = file + Guid.NewGuid().ToString("N");
         try
         {
@@ -95,6 +107,7 @@ public sealed class Accounts : IDisposable
 
     public Account? Verify(string login, string password)
     {
+        if (Local != null) return null;
         var user = Read().SingleOrDefault(a => string.Equals(a.Login, login, StringComparison.OrdinalIgnoreCase));
         var valid = hasher.VerifyHashedPassword(user!, user?.Hash ?? dummy, password ?? "")
             != PasswordVerificationResult.Failed;
