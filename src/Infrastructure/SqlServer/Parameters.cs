@@ -13,6 +13,7 @@ public static class Parameters
         {
             "@EmpNo" => (table == "dbo.Personnel" ? "Field002" : "Field052", values.EmpNo),
             "@UserId" => ("Field085", values.UserId),
+            "@RetireDate" when table == "dbo.Personnel" => ("Field026", values.RetireDate),
             "@RetireDate" when table == "dbo.Attendance" => ("Field050", values.RetireDate),
             _ => throw new OperationError("등록되지 않은 파라미터입니다.")
         };

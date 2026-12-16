@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../src/OperationsLab.csproj" />
+    <ProjectReference Include="../changes/OperationsLab.Changes.csproj" />
     <None Include="../src/Retirement/Sql/Original.sql" Link="Reference/Original.sql" CopyToOutputDirectory="Always" />
   </ItemGroup>
 </Project>

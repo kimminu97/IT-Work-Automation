@@ -744,6 +744,7 @@ Test("decimal(8,0) 퇴사일과 잔여 근태·다른 입력일 판정 유지", 
     Assert(Preview(lab).Status == "completed");
 });
 Console.WriteLine($"{passed} tests passed");
+ChangeTests.Run().GetAwaiter().GetResult();
 
 sealed class TestClock : TimeProvider
 {

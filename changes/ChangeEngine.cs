@@ -1,0 +1,250 @@
+using Microsoft.Data.SqlClient;
+using OperationsLab.Infrastructure.SqlServer;
+using OperationsLab.Retirement;
+
+namespace OperationsLab.Changes;
+
+internal enum Outcome
+{
+    Ready, WarningRequired, Approved, Blocked, Refresh, Committed, RolledBack,
+    CommittedReadFailed, CommitUnknown, RollbackUnknown
+}
+internal enum Resolution { NotRequested, Confirmed, Unknown }
+
+// Supplied only by the server session owner. Current must return null after logout/disconnect.
+internal sealed record Scope(Guid Actor, Guid Session, Guid Revision, ServerIdentity Identity, int Timeout);
+internal sealed record Preview(Outcome State, Guid? Token, Counts? Expected, Decision? Policy, Reason? Error);
+internal sealed record Measurement(string File, long Affected);
+internal sealed record Result(Guid Id, DateTimeOffset Started, DateTimeOffset Ended, Guid? Actor,
+    ServerIdentity? Server, Guid Revision, Target Target, Bindings? Parameters, string? SourceHash,
+    Counts? Expected, Measurement[] Measured, Counts? Verified, Rows? Before, Rows? After, Rows? Final,
+    bool WarningConfirmed, Outcome State, Resolution Commit, Resolution Rollback, Reason? Error, Decision? Policy)
+{
+    public string Module => Plan.Module;
+    public string Version => Plan.Version;
+    public string? Guidance => State is Outcome.CommitUnknown or Outcome.RollbackUnknown or Outcome.CommittedReadFailed
+        ? "재실행하지 말고 SQL Server의 현재 상태와 실행 결과를 직접 확인하세요." : null;
+}
+
+// One instance per authenticated session. The same gate must guard session/configuration changes.
+// No HTTP endpoint, dependency injection registration or runtime mode switch in the web application.
+internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSlim gate,
+    Func<Scope?> current, Func<Scope, Plan, CancellationToken, Task<IChangeConnection>> open)
+{
+    // The host must resolve credentials from the same live session and revision under its gate.
+    // No credentials are copied into a ticket or a result.
+    internal static ChangeEngine ForSqlServer(string root, TimeProvider clock, SemaphoreSlim gate,
+        Func<Scope?> current, Func<Scope, SaveSettings> resolve) =>
+        new(root, clock, gate, current, (scope, plan, ct) =>
+        {
+            var input = resolve(scope);
+            if (input.Settings.CommandTimeout != scope.Timeout) throw new InvalidOperationException();
+            return ChangeConnection.Open(input.Settings, input.Password, plan, ct);
+        });
+
+    private sealed record Ticket(Scope Scope, Target Target, Plan Plan, Field[] Schema, Rows Snapshot,
+        DateTimeOffset Expires, bool Warning, bool Approved = false, bool WarningConfirmed = false);
+    private readonly Dictionary<Guid, Ticket> tickets = [];
+
+    private Scope Require(Guid revision)
+    {
+        var scope = current();
+        if (scope == null || scope.Actor == Guid.Empty || scope.Session == Guid.Empty ||
+            revision == Guid.Empty || scope.Revision != revision || scope.Identity.Database != SqlCatalog.Database ||
+            string.IsNullOrWhiteSpace(scope.Identity.Server) || scope.Timeout is < 1 or > 3600)
+            throw new InvalidOperationException();
+        return scope;
+    }
+
+    private bool Valid(Ticket t, Target target, Guid revision) =>
+        t.Target == target && t.Scope == Require(revision) && t.Expires > clock.GetUtcNow();
+
+    private Guid Add(Ticket ticket)
+    {
+        var key = Guid.NewGuid();
+        tickets.Add(key, ticket);
+        return key;
+    }
+
+    private async Task Identify(ISqlSession db, Scope scope, CancellationToken ct)
+    {
+        var checks = new Checks(Path.Combine(root, "Infrastructure", "SqlServer"));
+        if (await checks.Identify(db, scope.Timeout, ct) != scope.Identity) throw new InvalidDataException();
+    }
+
+    internal async Task<Preview> Inspect(Target target, Guid revision, CancellationToken ct = default)
+    {
+        await gate.WaitAsync(ct);
+        Reason reason = Reason.InvalidSession;
+        try
+        {
+            // New input supersedes any pending approval for this workflow.
+            tickets.Clear();
+            var scope = Require(revision);
+            reason = Reason.SqlChanged;
+            var plan = new Plan(root, target);
+            reason = Reason.Identity;
+            await using var db = await open(scope, plan, ct);
+            await Identify(db, scope, ct);
+            reason = Reason.Schema;
+            var schema = await WriteSchema.Check(db, plan, scope.Timeout, ct);
+            var columns = schema.Select(f => f.Info).ToArray();
+            for (int i = 0; i < 3; ++i)
+            {
+                using var check = plan.Command(i, true, columns, scope.Timeout);
+            }
+            reason = Reason.Query;
+            var rows = await Rows.Read(db, plan, columns, scope.Timeout, ct);
+            var decision = Policy.Evaluate(target, rows);
+            if (!decision.Allowed) return new(Outcome.Blocked, null, rows.Counts, decision, decision.Blocks[0].Code);
+            if (scope != Require(revision)) throw new InvalidOperationException();
+            bool warn = decision.Warning != null;
+            var token = Add(new(scope, target, plan, schema, rows, clock.GetUtcNow().AddMinutes(15), warn));
+            return new(warn ? Outcome.WarningRequired : Outcome.Ready, token, rows.Counts, decision, null);
+        }
+        catch (Exception ex)
+        {
+            tickets.Clear();
+            return new(Outcome.Refresh, null, null, null, Error(ex, reason));
+        }
+        finally { gate.Release(); }
+    }
+
+    internal async Task<Preview> Approve(Guid token, Target target, Guid revision, bool confirmed,
+        bool warningConfirmed, CancellationToken ct = default)
+    {
+        await gate.WaitAsync(ct);
+        try
+        {
+            if (!tickets.Remove(token, out var ticket) || ticket.Approved || !Valid(ticket, target, revision))
+                return new(Outcome.Refresh, null, null, null, Reason.Stale);
+            if (!confirmed) return new(Outcome.Blocked, null, null, null, Reason.Confirmation);
+            if (ticket.Warning && !warningConfirmed)
+                return new(Outcome.WarningRequired, null, null, Policy.Evaluate(target, ticket.Snapshot), Reason.RemainingDays);
+            _ = new Plan(root, target);
+            var permit = Add(ticket with { Approved = true, WarningConfirmed = ticket.Warning && warningConfirmed });
+            return new(Outcome.Approved, permit, ticket.Snapshot.Counts, null, null);
+        }
+        catch { return new(Outcome.Refresh, null, null, null, Reason.Stale); }
+        finally { gate.Release(); }
+    }
+
+    private static Reason Error(Exception ex, Reason phase) => ex switch
+    {
+        OperationCanceledException => Reason.Cancelled,
+        SqlException { Number: 1205 } => Reason.Deadlock,
+        TimeoutException or SqlException { Number: -2 or 1222 } => Reason.Timeout,
+        _ => phase
+    };
+
+    private static async Task<long> Measure(IChangeConnection db, SqlCommand cmd, CancellationToken ct)
+    {
+        await using var r = await db.ReadAsync(cmd, ct);
+        if (r.FieldCount != 3 || r.GetName(0) != "LabAffected" || r.GetName(1) != "LabState" ||
+            r.GetName(2) != "LabDepth" || !await r.ReadAsync(ct)) throw new InvalidDataException();
+        long rows = r.GetInt64(0);
+        if (rows < 0 || Convert.ToInt32(r.GetValue(1)) != 1 || r.GetInt32(2) != 1 ||
+            await r.ReadAsync(ct) || await r.NextResultAsync(ct)) throw new InvalidDataException();
+        return rows;
+    }
+
+    internal async Task<Result> Execute(Guid token, Target target, Guid revision, CancellationToken ct = default)
+    {
+        var id = Guid.NewGuid();
+        var started = clock.GetUtcNow();
+        Ticket? approved = null;
+        Scope? scope = null;
+        Rows? before = null, after = null, final = null;
+        Decision? policy = null;
+        Counts? verified = null;
+        List<Measurement> measured = [];
+        Resolution commit = Resolution.NotRequested, rollback = Resolution.NotRequested;
+        Result Finish(Outcome state, Reason? error = null) => new(id, started, clock.GetUtcNow(),
+            scope?.Actor, scope?.Identity, revision, target, approved?.Plan.Values, approved?.Plan.SourceHash,
+            approved?.Snapshot.Counts, measured.ToArray(), verified, before, after, final,
+            approved?.WarningConfirmed == true, state, commit, rollback, error, policy);
+
+        // Consume under the gate even when the caller has already cancelled.
+        await gate.WaitAsync(CancellationToken.None);
+        IChangeConnection? db = null;
+        bool began = false;
+        var phase = Reason.InvalidSession;
+        try
+        {
+            if (!tickets.Remove(token, out var t) || !t.Approved) return Finish(Outcome.Blocked, Reason.Stale);
+            scope = Require(revision);
+            if (t.Expires <= clock.GetUtcNow()) return Finish(Outcome.Refresh, Reason.Expired);
+            if (!Valid(t, target, revision)) return Finish(Outcome.Refresh, Reason.Stale);
+            approved = t;
+            ct.ThrowIfCancellationRequested();
+            phase = Reason.SqlChanged;
+            var plan = new Plan(root, target);
+            if (plan.Values != t.Plan.Values || plan.SourceHash != t.Plan.SourceHash)
+                return Finish(Outcome.Refresh, phase);
+            phase = Reason.Identity;
+            db = await open(scope, plan, ct);
+            await Identify(db, scope, ct);
+            phase = Reason.Schema;
+            var timeout = scope.Timeout;
+            var fields = await WriteSchema.Check(db, plan, timeout, ct);
+            if (!fields.SequenceEqual(t.Schema)) return Finish(Outcome.Refresh, phase);
+            var columns = fields.Select(f => f.Info).ToArray();
+            phase = Reason.Query;
+            await db.Begin(ct);
+            began = true;
+            before = await Rows.Read(db, plan, columns, timeout, ct);
+            phase = Reason.Schema;
+            if (!(await WriteSchema.Check(db, plan, timeout, ct)).SequenceEqual(fields)) throw new InvalidDataException();
+            policy = Policy.Evaluate(target, before);
+            phase = Reason.Stale;
+            if (!policy.Allowed || !t.Snapshot.Matches(before) || !Valid(t, target, revision) ||
+                (policy.Warning != null) != t.WarningConfirmed)
+                throw new InvalidDataException();
+
+            int[] expected = [1, t.Snapshot.Days.Length, 1];
+            string[] files = ["UpdateEmployee.sql", "DeleteAttendance.sql", "UpdateAccount.sql"];
+            for (int i = 0; i < 3; ++i)
+            {
+                ct.ThrowIfCancellationRequested();
+                phase = Reason.AffectedRows;
+                using var cmd = plan.Command(i, true, columns, timeout);
+                var actual = await Measure(db, cmd, ct);
+                measured.Add(new(files[i], actual));
+                if (actual != expected[i]) throw new InvalidDataException();
+            }
+            phase = Reason.Goal;
+            after = await Rows.Read(db, plan, columns, timeout, ct);
+            if (!Policy.Goal(target, t.Snapshot, after)) throw new InvalidDataException();
+            verified = before.Counts;
+            phase = Reason.InvalidSession;
+            if (!Valid(t, target, revision)) throw new InvalidOperationException();
+            ct.ThrowIfCancellationRequested();
+            commit = Resolution.Unknown;
+            await db.Commit();
+            commit = Resolution.Confirmed;
+            await Identify(db, scope, ct);
+            final = await Rows.Read(db, plan, columns, timeout, ct);
+            if (!Policy.Goal(target, t.Snapshot, final)) throw new InvalidDataException();
+            return Finish(Outcome.Committed);
+        }
+        catch (Exception ex)
+        {
+            if (commit == Resolution.Confirmed) return Finish(Outcome.CommittedReadFailed, Reason.FinalRead);
+            if (commit == Resolution.Unknown) return Finish(Outcome.CommitUnknown, Reason.CommitUnknown);
+            var reason = Error(ex, phase);
+            if (!began) return Finish(Outcome.Refresh, reason);
+            rollback = Resolution.Unknown;
+            try { await db!.Rollback(); }
+            catch { return Finish(Outcome.RollbackUnknown, reason); }
+            rollback = Resolution.Confirmed;
+            return Finish(Outcome.RolledBack, reason);
+        }
+        finally
+        {
+            // Disposal cannot establish or reverse a commit acknowledgement.
+            try { if (db != null) await db.DisposeAsync(); }
+            catch { /* Keep the explicit transaction outcome. */ }
+            gate.Release();
+        }
+    }
+}
