@@ -10,17 +10,23 @@ internal enum Outcome
     CommittedReadFailed, CommitUnknown, RollbackUnknown
 }
 internal enum Resolution { NotRequested, Confirmed, Unknown }
+internal enum FailureKind { SqlError, UnexpectedResult, InvalidMeter, CountMismatch, GoalMismatch }
 
 // Supplied only by the server session owner. Current must return null after logout/disconnect.
 internal sealed record Scope(Guid Actor, Guid Session, Guid Revision, ServerIdentity Identity, int Timeout);
 internal sealed record Preview(Outcome State, Guid? Token, Counts? Expected, Decision? Policy, Reason? Error,
-    Review? View=null, Guid? ExecutionId=null);
+    Review? View=null, Guid? ExecutionId=null)
+{
+    internal WritePreview? ExecutionSql { get; init; }
+}
 internal sealed record Measurement(string File, long Affected);
 internal sealed record Result(Guid Id, DateTimeOffset Started, DateTimeOffset Ended, Guid? Actor,
     ServerIdentity? Server, Guid Revision, Target Target, Bindings? Parameters, string? SourceHash,
     Counts? Expected, Measurement[] Measured, Counts? Verified, Rows? Before, Rows? After, Rows? Final,
     bool WarningConfirmed, Outcome State, Resolution Commit, Resolution Rollback, Reason? Error, Decision? Policy)
 {
+    internal FailureKind? Failure { get; init; }
+    internal int? SqlErrorNumber { get; init; }
     public bool HistoryFailed { get; init; }
     public bool FinalHistoryFailed { get; init; }
     public string[] Attempted { get; init; } = [];
@@ -99,8 +105,7 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
                 using var check = plan.Command(i, true, columns, scope.Timeout);
             }
             reason = Reason.Query;
-            string? name=null;
-            var rows = await Rows.Read(db, plan, columns, scope.Timeout, ct, value=>name=value);
+            var rows = await Rows.Read(db, plan, columns, scope.Timeout, ct);
             var decision = Policy.Evaluate(target, rows);
             var display = new Snapshot(rows.People.Select(p=>new Hr(p.Field002,p.Field025,p.Field026,p.Field029)).ToArray(),
                 rows.Days.OrderByDescending(d=>d.Key.Field050,StringComparer.Ordinal).Select(d=>new Attendance(d.Key.Field052,d.Key.Field050)).ToArray(),
@@ -110,12 +115,12 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
             Review View(Guid? key) => new Review(target,display,status,
                 decision.Warning?.Message ?? string.Join(" ",decision.Blocks.Select(b=>b.Message)),rows.Counts,key,
                 plan.Display(history?.EnvironmentName ?? "FakeChangeSql"))
-                { EmployeeName=rows.People.Length==1 ? name : null };
-            if (!decision.Allowed) return new(Outcome.Blocked, null, rows.Counts, decision, decision.Blocks[0].Code,View(null));
+                { EmployeeName=rows.People.Length==1 ? rows.People[0].Name : null };
+            if (!decision.Allowed) return new(Outcome.Blocked, null, rows.Counts, decision, decision.Blocks[0].Code,View(null)) { ExecutionSql = plan.DescribeWrites(schema, scope.Timeout) };
             if (scope != Require(revision)) throw new InvalidOperationException();
             bool warn = decision.Warning != null;
             var token = Add(new(scope, target, plan, schema, rows, clock.GetUtcNow().AddMinutes(15), warn));
-            return new(warn ? Outcome.WarningRequired : Outcome.Ready, token, rows.Counts, decision, null,View(token));
+            return new(warn ? Outcome.WarningRequired : Outcome.Ready, token, rows.Counts, decision, null,View(token)) { ExecutionSql = plan.DescribeWrites(schema, scope.Timeout) };
         }
         catch (Exception ex)
         {
@@ -168,14 +173,21 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
         _ => phase
     };
 
+    private sealed class MeterException(FailureKind kind) : Exception
+    {
+        internal FailureKind Kind { get; } = kind;
+    }
+
     private static async Task<long> Measure(IChangeConnection db, SqlCommand cmd, CancellationToken ct)
     {
         await using var r = await db.ReadAsync(cmd, ct);
         if (r.FieldCount != 3 || r.GetName(0) != "LabAffected" || r.GetName(1) != "LabState" ||
-            r.GetName(2) != "LabDepth" || !await r.ReadAsync(ct)) throw new InvalidDataException();
+            r.GetName(2) != "LabDepth") throw new MeterException(FailureKind.UnexpectedResult);
+        if (!await r.ReadAsync(ct)) throw new MeterException(FailureKind.InvalidMeter);
         long rows = r.GetInt64(0);
         if (rows < 0 || Convert.ToInt32(r.GetValue(1)) != 1 || r.GetInt32(2) != 1 ||
-            await r.ReadAsync(ct) || await r.NextResultAsync(ct)) throw new InvalidDataException();
+            await r.ReadAsync(ct)) throw new MeterException(FailureKind.InvalidMeter);
+        if (await r.NextResultAsync(ct)) throw new MeterException(FailureKind.UnexpectedResult);
         return rows;
     }
 
@@ -192,12 +204,14 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
         Resolution commit = Resolution.NotRequested, rollback = Resolution.NotRequested;
         List<string> attempted=[];
         bool recorded=false, lost=false;
+        FailureKind? failure = null;
+        int? sqlErrorNumber = null;
         Result Finish(Outcome state, Reason? error = null)
         {
             var result = new Result(id, started, clock.GetUtcNow(),
             scope?.Actor, scope?.Identity, revision, target, approved?.Plan.Values, approved?.Plan.SourceHash,
             approved?.Snapshot.Counts, measured.ToArray(), verified, before, after, final,
-            approved?.WarningConfirmed == true, state, commit, rollback, error, policy) { Attempted=attempted.ToArray(), HistoryFailed=lost };
+            approved?.WarningConfirmed == true, state, commit, rollback, error, policy) { Attempted=attempted.ToArray(), HistoryFailed=lost, Failure=failure, SqlErrorNumber=sqlErrorNumber };
             if (recorded)
             {
                 try { history!.Finish(result); }
@@ -263,11 +277,19 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
                 attempted.Add(files[i]);
                 var actual = await Measure(db, cmd, ct);
                 measured.Add(new(files[i], actual));
-                if (actual != expected[i]) throw new InvalidDataException();
+                if (actual != expected[i])
+                {
+                    failure = FailureKind.CountMismatch;
+                    throw new InvalidDataException();
+                }
             }
             phase = Reason.Goal;
             after = await Rows.Read(db, plan, columns, timeout, ct);
-            if (!Policy.Goal(target, t.Snapshot, after)) throw new InvalidDataException();
+            if (!Policy.Goal(target, t.Snapshot, after))
+            {
+                failure = FailureKind.GoalMismatch;
+                throw new InvalidDataException();
+            }
             verified = before.Counts;
             phase = Reason.InvalidSession;
             if (!Valid(t, target, revision)) throw new InvalidOperationException();
@@ -292,6 +314,12 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
         {
             if (commit == Resolution.Confirmed) return Finish(Outcome.CommittedReadFailed, Reason.FinalRead);
             if (commit == Resolution.Unknown) return Finish(Outcome.CommitUnknown, Reason.CommitUnknown);
+            if (ex is SqlException sqlError)
+            {
+                failure = FailureKind.SqlError;
+                sqlErrorNumber = sqlError.Number;
+            }
+            if (ex is MeterException meterError) failure = meterError.Kind;
             var reason = Error(ex, phase);
             if (!began) return Finish(Outcome.Refresh, reason);
             rollback = Resolution.Unknown;

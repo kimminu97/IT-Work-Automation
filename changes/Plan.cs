@@ -40,15 +40,21 @@ internal sealed class Plan
         Reads=sql.Reads.Select(x=>x with { Parameters=x.Parameters.ToArray() }).ToArray(),
         Writes=sql.Writes.Select(x=>x with { Parameters=x.Parameters.ToArray() }).ToArray() };
 
-    internal object Evidence(Field[] fields, int timeout)
+    internal WritePreview DescribeWrites(Field[] fields, int timeout)
     {
         var schema=fields.Select(f=>f.Info).ToArray();
         var commands=sql.Writes.Select((step,i)=>
         {
             using var cmd=Command(i,true,schema,timeout);
-            return new { step.File, step.Text, step.Hash, Parameters=cmd.Parameters.Cast<SqlParameter>().Select(Parameters.Describe).ToArray() };
+            return new WriteCommand(step.File, step.Text, step.Hash, cmd.Parameters.Cast<SqlParameter>().Select(Parameters.Describe).ToArray());
         }).ToArray();
-        return new { Version,SourceHash,Values,Meter,Commands=commands,Reads=sql.Reads };
+        return new(Meter, commands);
+    }
+
+    internal object Evidence(Field[] fields, int timeout)
+    {
+        var preview = DescribeWrites(fields, timeout);
+        return new { Version, SourceHash, Values, preview.Meter, preview.Commands, Reads=sql.Reads };
     }
 
     internal bool Permits(string text, int? nextWrite) =>
@@ -68,6 +74,9 @@ internal sealed class Plan
         catch { command.Dispose(); throw; }
     }
 }
+
+internal sealed record WritePreview(string Meter, WriteCommand[] Commands);
+internal sealed record WriteCommand(string File, string Text, string Hash, string[] Parameters);
 
 internal sealed record Field(string Table, string Column, string Type, int Length, int Precision,
     int Scale, bool Nullable, int Key, bool Computed, bool Masked)

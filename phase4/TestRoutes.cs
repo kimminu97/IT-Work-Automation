@@ -27,7 +27,7 @@ internal static class TestRoutes
         app.MapPost("/api/test/inspect",async (LoginSession s,Query q,CancellationToken ct)=>
         {
             var p=await Get(s).Inspect(q.Target,q.Revision,ct);
-            return new { p.View,state=p.State.ToString(),error=p.Error?.ToString(),
+            return new { p.View,p.ExecutionSql,state=p.State.ToString(),error=p.Error?.ToString(),
                 blocks=p.Policy?.Blocks.Select(b=>new { code=b.Code.ToString(),b.Message }),
                 p.Policy?.Duplicates, diagnostic=Diagnostic(p.Policy?.Duplicates),server,database=SqlCatalog.Database };
         });

@@ -38,7 +38,7 @@ async function launch(){
 }
 const click=s=>page.locator(s).click();
 const see=(s,t)=>page.locator(s).filter({hasText:t}).first().waitFor();
-const snap=name=>page.screenshot({path:path.resolve(__dirname,'../artifacts/Phase4-3-'+channel+'-'+name+'.png'),fullPage:true});
+const snap=name=>page.screenshot({path:path.resolve(__dirname,'../artifacts/Phase4-3A-'+channel+'-'+name+'.png'),fullPage:true});
 async function load(n){
   await page.fill('#empNo',''+(9901000+n));
   await page.fill('#retireDate','2026-03-31');
@@ -59,10 +59,26 @@ async function run(){
   const pre=await (await post('test/inspect',query)).json();
   assert.equal(pre.view.planned.days,pre.view.data.days.length);
   assert.equal(pre.view.employeeName,'가상 사원');
+  assert.equal(pre.executionSql.commands.length,3);
+  assert.match(pre.executionSql.meter,/ROWCOUNT_BIG\(\).*XACT_STATE\(\).*@@TRANCOUNT/);
+  assert.match(pre.executionSql.commands[0].parameters.join(' '),/@RetireDate = 20260331 \(Decimal\(8,0\)\)/);
   assert.ok(!/fingerprint|ignored-sensitive|Field086/i.test(JSON.stringify(pre)));
   assert.equal((await (await post('test/approve',{...query,token:pre.view.token,confirmed:true,warningConfirmed:false})).json()).state,'WarningRequired');
   console.log('PASS '+channel+' auth, isolation, DTO and warning');
-  await load(6);await see('.profile','인사발령일');await see('.attendance','처리 제외');
+  await load(6);
+  await click('summary:has-text("SQL 미리보기")');
+  await click('#copy');
+  const original=await page.evaluate(()=>navigator.clipboard.readText());
+  assert.ok(!original.includes('ROWCOUNT_BIG()'));
+  await click('#copy-execution');
+  const full=await page.evaluate(()=>navigator.clipboard.readText());
+  assert.equal((full.match(/ROWCOUNT_BIG\(\)/g)||[]).length,3);
+  assert.ok(full.includes('UPDATE')&&full.includes('DELETE'));
+  await click('summary:has-text("변경 SQL 실행 구성 및 파라미터")');
+  await see('#results details[open]','@EmpNo = 9901006');
+  await click('summary:has-text("변경 SQL 실행 구성 및 파라미터")');
+  console.log('PASS SQL preview, bindings and both copy actions');
+  await see('.profile','인사발령일');await see('.attendance','처리 제외');
   await see('.summary-title','실행 차단');assert.equal(await page.locator('.after').count(),0);
   assert.match(await page.locator('.writes').textContent(),/미실행/);await snap('blocked');await click('#duplicates');await see('dialog','중복 2일');
   assert.equal(await page.locator('dialog tbody tr').count(),4);

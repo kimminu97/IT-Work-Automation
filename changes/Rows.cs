@@ -7,7 +7,11 @@ using OperationsLab.Retirement;
 
 namespace OperationsLab.Changes;
 
-internal sealed record Person(string Field001, string Field002, string? Field025, string? Field026, string? Field029);
+internal sealed record Person(string Field001, string Field002, string? Field025, string? Field026, string? Field029)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? Name { get; init; }
+}
 internal sealed record DayKey(string Field049, string Field050, string Field051, string Field052);
 internal sealed record Day(DayKey Key, [property: System.Text.Json.Serialization.JsonIgnore] string Fingerprint);
 internal sealed record Rows(Person[] People, Day[] Days, Account[] Accounts)
@@ -16,7 +20,7 @@ internal sealed record Rows(Person[] People, Day[] Days, Account[] Accounts)
     internal bool Matches(Rows other) => People.SequenceEqual(other.People) &&
         Accounts.SequenceEqual(other.Accounts) && Days.SequenceEqual(other.Days);
 
-    internal static async Task<Rows> Read(ISqlSession db, Plan plan, ColumnInfo[] schema, int timeout, CancellationToken ct, Action<string?>? showName=null)
+    internal static async Task<Rows> Read(ISqlSession db, Plan plan, ColumnInfo[] schema, int timeout, CancellationToken ct)
     {
         List<Person> people = [];
         List<Day> days = [];
@@ -39,8 +43,8 @@ internal sealed record Rows(Person[] People, Day[] Days, Account[] Accounts)
                 switch (i)
                 {
                     case 0:
-                        if (showName != null && Enumerable.Range(0,reader.FieldCount).Any(n=>reader.GetName(n)=="Field006")) showName(Value("Field006"));
-                        people.Add(new(Key("Field001"), Key("Field002"), Value("Field025"), Value("Field026"), Value("Field029")));
+                        people.Add(new(Key("Field001"), Key("Field002"), Value("Field025"), Value("Field026"), Value("Field029"))
+                        { Name = Value("Field006") });
                         break;
                     case 1:
                         days.Add(new(new(Key("Field049"), Key("Field050"), Key("Field051"), Key("Field052")), Hash(reader)));

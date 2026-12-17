@@ -124,6 +124,22 @@ internal sealed class ChangeTests
 
     private static async Task Drift()
     {
+        var approval = new ChangeTests();
+        var preview = await approval.engine.Inspect(Input, approval.scope!.Revision);
+        Check(preview.ExecutionSql?.Meter == Plan.Meter);
+        Check(preview.ExecutionSql!.Commands[0].Parameters.Any(p => p.Contains("Decimal(8,0)")));
+        approval.db.Name = "changed before approval";
+        var denied = await approval.engine.Approve(preview.Token!.Value, Input, approval.scope!.Revision, true, false);
+        Check(denied.State == Outcome.Refresh && denied.Error == Reason.Stale && approval.db.Writes.Count == 0);
+
+        var execution = new ChangeTests();
+        var permit = await execution.Permit();
+        execution.db.Name = "changed before execution";
+        var deniedExecution = await execution.RunToken(permit);
+        Check(deniedExecution.Error == Reason.Stale && deniedExecution.Attempted.Length == 0 &&
+            execution.db.Writes.Count == 0 && execution.db.Commits == 0);
+        Check(!System.Text.Json.JsonSerializer.Serialize(deniedExecution).Contains(execution.db.Name));
+
         foreach (var change in new[]{"company","store","detail","new","duplicate","hr","account","null"})
         {
             var f = new ChangeTests();

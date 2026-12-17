@@ -59,7 +59,15 @@ async function inspect(){
     notice.insertAdjacentHTML('beforeend','<button class="outline" id="duplicates">근태기록 중복 상세</button>');
     $('#duplicates').onclick=()=>duplicates(r)
   }
+  const sql=r.executionSql;
   $('#copy').onclick=()=>copy(v.sql.writes.map(s=>s.text).join('\n'));
+  $('#copy').insertAdjacentHTML('afterend','<button type="button" id="copy-execution" class="outline">전체 실행 SQL 복사</button>');
+  $('#copy-execution').onclick=()=>copy(sql.commands.map(s=>s.text+sql.meter).join('\nGO\n'));
+  $('#results').insertAdjacentHTML('beforeend',`<details class="panel"><summary>변경 SQL 실행 구성 및 파라미터</summary>
+    <p>각 업무 SQL 직후에 고정 검증 SQL을 실행하여 영향 행 수와 트랜잭션 상태 및 중첩 수준을 확인합니다.</p>
+    ${sql.commands.map(s=>`<h3>${esc(s.file)} · 업무 SQL 원문</h3><pre>${esc(s.text)}</pre>
+      <h4>바인딩 값과 SQL 타입</h4><pre>${esc(s.parameters.join('\n'))}</pre>
+      <h4>고정 검증 SQL</h4><pre>${esc(sql.meter.trimStart())}</pre>`).join('')}</details>`);
 }
 async function copy(text){
   try{await navigator.clipboard.writeText(text);toast('SQL을 복사했습니다.')}
