@@ -9,6 +9,7 @@
     <ProjectReference Include="../core/OperationsLab.Core.csproj" />
     <InternalsVisibleTo Include="OperationsLab.Tests" />
     <InternalsVisibleTo Include="Phase4Test" />
+    <InternalsVisibleTo Include="Phase4SqlTest" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.5" />
     <None Update="WriteSchema.sql" CopyToOutputDirectory="Always" />
   </ItemGroup>

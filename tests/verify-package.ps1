@@ -14,7 +14,7 @@ foreach ($name in $names) {
 }
 foreach ($output in @('src/bin/Release/net10.0','release')) {
     $folder = Join-Path $root $output
-    if ((Get-ChildItem -LiteralPath $folder -Recurse -File | Where-Object Name -Match '^(OperationsLab\.Changes|Phase4Test|history\.db)') -or
+    if ((Get-ChildItem -LiteralPath $folder -Recurse -File | Where-Object Name -Match '^(OperationsLab\.Changes|Phase4(?:Sql)?Test|history\.db)') -or
         (Select-String -LiteralPath (Join-Path $folder 'OperationsLab.deps.json') -SimpleMatch 'OperationsLab.Changes')) {
         throw "Change engine in web output $output"
     }
@@ -35,7 +35,7 @@ if ($Package) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Package).Path)
     try {
-        if ($archive.Entries | Where-Object { $_.Name -match '^(OperationsLab\.Changes|Phase4Test|history\.db)' }) { throw 'Test files or history in ZIP' }
+        if ($archive.Entries | Where-Object { $_.Name -match '^(OperationsLab\.Changes|Phase4(?:Sql)?Test|history\.db)' }) { throw 'Test files or history in ZIP' }
         $blocked = @($archive.Entries | Where-Object { $_.FullName -match '(^|[\\/])(connection\.dat.*|users\.json.*|security\.jsonl.*|users\.lock|appsettings.*\.json|tests|\.local|Original\.sql|OperationsLab\.Tests.*)$' })
         if ($blocked.Count) { throw 'Unexpected account, test or configuration files' }
         foreach ($asset in 'local.html','local.js','login.html','login.js','accounts.js','app.js','settings.js','ui.js','index.html','style.css') {

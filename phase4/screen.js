@@ -7,17 +7,18 @@ document.head.insertAdjacentHTML('beforeend','<link rel="stylesheet" href="/phas
 $('[data-icon=history]').parentElement.outerHTML='<a data-page="history" href="#history"><i data-icon="history"></i>작업 이력</a>';
 document.querySelectorAll('[data-icon]').forEach(n=>n.outerHTML=icon(n.dataset.icon));
 for(const el of ['[data-page=settings]','[data-page=dashboard]','#disconnect']) $(el).hidden=true;
-$('.aside-end b').textContent='Phase 4-2 테스트';
-$('.mock').textContent='FakeChangeSql · 테스트 전용';
-$('#readOnly').innerHTML='<strong>합성 데이터 전용</strong>fixture / LocalDatabase · 실제 SQL Server에 연결하지 않습니다. 테스트 시나리오를 선택하세요.';
+await identity();
+const config=await api('test');
+const sqlTest=config.environment==='MSSQL Test';
+$('.aside-end b').textContent='Phase 4-3 테스트';
+$('.mock').textContent=config.environment+' · 테스트 전용';
+$('#readOnly').innerHTML=sqlTest?'<strong>독립 SQL Server 테스트 · 실제 DML 실행</strong>'+esc(config.server)+' / '+esc(config.database)+' · 합성 데이터만 사용합니다.':'<strong>합성 데이터 전용</strong>fixture / LocalDatabase · 실제 SQL Server에 연결하지 않습니다. 테스트 시나리오를 선택하세요.';
 $('#readOnly').hidden=false;
 $('#reset').textContent='테스트 초기화';
 $('#menu').onclick=()=>document.body.classList.toggle('toggle');
 $('#shade').onclick=()=>document.body.classList.remove('toggle');
 $('#group').onclick=()=>$('#submenu').hidden=!$('#submenu').hidden;
-$('#help').onclick=()=>modal('Phase 4-2 테스트 안내','<p>시나리오를 고르고 변경 내역을 검토한 뒤 승인하세요. 초기화하면 이 세션의 가상 업무 데이터만 복원됩니다. 작업 이력과 미확정 차단은 재시작 후에도 유지됩니다.</p>');
-await identity();
-const config=await api('test');
+$('#help').onclick=()=>modal('테스트 안내',sqlTest?'<p>독립 테스트 인스턴스에서 실제 변경 SQL을 실행합니다. 초기화는 호스트 종료 후 전용 설치 계정으로 수행하세요. 이력은 보존됩니다.</p>':'<p>시나리오를 고르고 변경 내역을 검토한 뒤 승인하세요. 초기화하면 이 세션의 가상 업무 데이터만 복원됩니다. 작업 이력과 미확정 차단은 재시작 후에도 유지됩니다.</p>');
 let revision=config.revision,review,busy=false;
 setRevision(revision);
 const form=$('#search'), check=$('#checked'), exec=$('#execute'), notice=$('#notice');
@@ -46,12 +47,13 @@ function cancel(){
 async function inspect(){
   clear();say('조회 중입니다.','');
   const r=await api('test/inspect',{target:target(),revision});
-  if(!r.view)throw Error('조회 실패 · '+(r.error||label(r.state)));
+  if(!r.view)throw Error('조회 실패 · 확인 필요 · '+(r.error||label(r.state)));
   review=r;
   const v=r.view;
   $('#results').innerHTML=render(v);
   say(r.state==='Ready'?'테스트 실행 가능 · 변경 예정 내역을 확인하세요.':
     (r.state==='Blocked'?'퇴사 처리를 실행할 수 없습니다. ':'')+v.message,r.state==='Ready'?'success':'warning');
+  if(v.status==='completed')say(v.message,'success');
   if(r.blocks.some(b=>b.code==='DateMismatch'))notice.append(' 기존 '+v.data.people[0].Field026+' · 입력 '+v.target.retireDate+' · 기존 퇴사일 확인 후 다시 조회하세요.');
   if(r.duplicates.length){
     notice.insertAdjacentHTML('beforeend','<button class="outline" id="duplicates">근태기록 중복 상세</button>');
@@ -87,7 +89,7 @@ function ask(title,body,button,next){
 exec.onclick=()=>{
   if(exec.disabled||busy)return;
   const r=review,v=r.view,p=v.planned;
-  const info=`<p><b>${esc(v.target.empNo)} · ${esc(v.employeeName||'미확인')}</b><br>입력 퇴사일 ${esc(v.target.retireDate)} · 근태 삭제 ${p.days}건<br>인사정보 변경 ${p.hr}건 · IT 계정 변경 ${p.account}건<br>FakeChangeSql 테스트 · ${esc(r.server)} / ${esc(r.database)}</p>`;
+  const info=`<p><b>${esc(v.target.empNo)} · ${esc(v.employeeName||'미확인')}</b><br>입력 퇴사일 ${esc(v.target.retireDate)} · 근태 삭제 ${p.days}건<br>인사정보 변경 ${p.hr}건 · IT 계정 변경 ${p.account}건<br>${esc(config.environment)} · ${esc(r.server)} / ${esc(r.database)}</p>`;
   ask('퇴사 처리를 실행하시겠습니까?',info,'퇴사 처리 실행',()=>{
     if(r.state!=='WarningRequired')return execute(r,false);
     ask('이미 퇴사 처리된 직원입니다.',`<p>해당 직원은 이미 퇴사 처리되어 있으나 퇴사일 이후 근태기록이 존재합니다. 기존 퇴사 처리 SQL을 그대로 실행하시겠습니까?</p>${info}
@@ -107,8 +109,9 @@ function execute(r,warningConfirmed){
     try{result=await api('test/execute',{...input,token:a.token})}
     catch{say('응답을 확인하지 못했습니다. 재실행하지 말고 작업 이력을 확인하세요. 실행 ID '+id);return}
     const extra=result.error==='Pending'?'같은 사원의 미확정 작업을 먼저 확인하세요.':result.error==='HistoryFailure'?'필수 이력 저장 실패':result.guidance||'';
-    say(label(result.state)+' · '+id+' '+extra+(result.historyFailed?' 이력 기록 오류 · 재실행 금지, 상태 직접 확인 필요':''),result.state==='Committed'&&!result.historyFailed?'success':'warning');
-    if(result.historyFailed){
+    const outcome=!result.dmlAttempted?'변경 SQL 미실행 · '+(result.state==='RolledBack'?'사전 검증 중단':label(result.state)):label(result.state);
+    say(outcome+' · '+id+' '+extra+(result.finalHistoryFailed?' 최종 기록 실패 · 이력과 DB 확인 필요':result.historyFailed?' 중간 기록 오류 · 최종 증거 저장됨':''),result.state==='Committed'&&!result.historyFailed?'success':'warning');
+    if(result.finalHistoryFailed){
       $('#results').textContent='COMMIT '+result.commit+' / ROLLBACK '+result.rollback+' · 측정 '+result.measured.map(m=>m.file+' '+m.affected).join(', ');
       return
     }
@@ -122,7 +125,7 @@ check.onchange=update;
 form.oninput=()=>{if(review)cancel()};
 form.onsubmit=e=>{e.preventDefault();task(inspect)};
 $('#clear').onclick=()=>{cancel();form.reset()};
-$('#scenarios').onclick=()=>modal('합성 데이터 선택',`<div class="choices">${config.scenarios.map((s,i)=>`<button data-no="${9901001+i}">${esc(s)}<span>${9901001+i}</span></button>`).join('')}</div>`,null,id=>task(()=>load(id)));
+$('#scenarios').onclick=()=>modal('합성 데이터 선택',`<div class="choices">${config.scenarios.map((s,i)=>`<button data-no="${esc(config.numbers[i])}">${esc(s)}<span>${esc(config.numbers[i])}</span></button>`).join('')}</div>`,null,id=>task(()=>load(id)));
 function load(id){$('#empNo').value=id;$('#retireDate').value='2026-03-31';return inspect()}
 $('#reset').onclick=()=>task(async()=>{
   clear();revision=(await api('test/reset',{})).revision;setRevision(revision);
@@ -134,7 +137,7 @@ async function navigate(){
   $('#parent').hidden=history;
   $('#current').textContent=history?'작업 이력':'IT 퇴사자 처리';
   document.title='[테스트] '+$('#current').textContent;
-  $('#reset').hidden=history;
+  $('#reset').hidden=history||!config.canReset;
   for(const a of document.querySelectorAll('[data-page]')){
     if(a.dataset.page===(history?'history':'retirement'))a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')
   }
@@ -142,7 +145,7 @@ async function navigate(){
   if(history){
     if(!review)$('#results').replaceChildren();
     const id=location.hash.split('/')[1];
-    try{if(id && /^[a-f0-9-]{36}$/.test(id))await detail(id,$('#settings'));else await list()}
+    try{if(id && /^[a-f0-9-]{36}$/.test(id))await detail(id,$('#settings'));else await list(config.environment)}
     catch(e){$('#settings').textContent=e.message}
   }else $('#settings').replaceChildren();
 }

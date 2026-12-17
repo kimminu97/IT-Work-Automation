@@ -13,13 +13,13 @@ return await LabHost.RunAsync(args, url =>
 public static class LabHost
 {
     public static async Task<int> RunAsync(string[] args, Action<string> openBrowser, ISqlConnectionFactory factory,
-        Action<WebApplication,string>? isolatedRoutes=null)
+        Action<WebApplication,string>? isolatedRoutes=null, bool sqlLab=false)
     {
         if (args is not ([] or ["--accounts"] or ["--init-admin"])) return 1;
         var personal = args.Length == 0;
         var isolated = isolatedRoutes != null;
         if (isolated && !personal) return 1;
-        var address = isolated ? "http://localhost:15422" : LocalLaunch.Origin;
+        var address = !isolated ? LocalLaunch.Origin : sqlLab ? "http://localhost:15423" : "http://localhost:15422";
         var launch = personal ? new LocalLaunch(TimeProvider.System,address) : null;
         var local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
         if (string.IsNullOrEmpty(local) || !Path.IsPathFullyQualified(local)) return 1;
@@ -73,7 +73,7 @@ public static class LabHost
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton(users);
         builder.Services.AddSingleton(audit);
-        builder.Services.AddAccess(personal,isolated);
+        builder.Services.AddAccess(personal,isolated,isolated && sqlLab);
         builder.Services.AddSingleton(factory);
         builder.Services.AddSingleton(new Checks(Path.Combine(builder.Environment.ContentRootPath, "Infrastructure", "SqlServer")));
         builder.Services.AddSingleton<RetirementRepository>();

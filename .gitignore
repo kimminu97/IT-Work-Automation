@@ -32,6 +32,8 @@ connection.dat*
 *.db-*
 *.sqlite*
 phase4-test/
+phase4-sqltest/
+*.ndf
 
 *.sql
 sqltest/

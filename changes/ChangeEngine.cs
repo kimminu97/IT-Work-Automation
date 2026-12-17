@@ -22,6 +22,7 @@ internal sealed record Result(Guid Id, DateTimeOffset Started, DateTimeOffset En
     bool WarningConfirmed, Outcome State, Resolution Commit, Resolution Rollback, Reason? Error, Decision? Policy)
 {
     public bool HistoryFailed { get; init; }
+    public bool FinalHistoryFailed { get; init; }
     public string[] Attempted { get; init; } = [];
     public string Module => Plan.Module;
     public string Version => Plan.Version;
@@ -41,7 +42,8 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
         new(root, clock, gate, current, (scope, plan, ct) =>
         {
             var input = resolve(scope);
-            if (input.Settings.CommandTimeout != scope.Timeout) throw new InvalidOperationException();
+            if (history.EnvironmentName != LabTarget.EnvironmentName || !LabTarget.Accepts(scope.Identity) ||
+                input.Settings.CommandTimeout != scope.Timeout) throw new InvalidOperationException();
             return ChangeConnection.Open(input.Settings, input.Password, plan, ct);
         }, history ?? throw new ArgumentNullException(nameof(history)));
 
@@ -103,8 +105,11 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
             var display = new Snapshot(rows.People.Select(p=>new Hr(p.Field002,p.Field025,p.Field026,p.Field029)).ToArray(),
                 rows.Days.OrderByDescending(d=>d.Key.Field050,StringComparer.Ordinal).Select(d=>new Attendance(d.Key.Field052,d.Key.Field050)).ToArray(),
                 rows.Accounts.ToArray(),null);
-            Review View(Guid? key) => new Review(target,display,!decision.Allowed ? "blocked" : decision.Warning==null ? "ready" : "warning",
-                decision.Warning?.Message ?? string.Join(" ",decision.Blocks.Select(b=>b.Message)),rows.Counts,key,plan.Display)
+            var status=decision.Blocks is [{ Code:Reason.Completed }] ? "completed" :
+                !decision.Allowed ? "blocked" : decision.Warning==null ? "ready" : "warning";
+            Review View(Guid? key) => new Review(target,display,status,
+                decision.Warning?.Message ?? string.Join(" ",decision.Blocks.Select(b=>b.Message)),rows.Counts,key,
+                plan.Display(history?.EnvironmentName ?? "FakeChangeSql"))
                 { EmployeeName=rows.People.Length==1 ? name : null };
             if (!decision.Allowed) return new(Outcome.Blocked, null, rows.Counts, decision, decision.Blocks[0].Code,View(null));
             if (scope != Require(revision)) throw new InvalidOperationException();
@@ -196,7 +201,7 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
             if (recorded)
             {
                 try { history!.Finish(result); }
-                catch { return result with { HistoryFailed=true }; }
+                catch { return result with { HistoryFailed=true, FinalHistoryFailed=true }; }
             }
             return result;
         }
@@ -276,7 +281,7 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
             commit = Resolution.Unknown;
             await db.Commit();
             commit = Resolution.Confirmed;
-            try { history?.Record(id,"CommitConfirmed",new { commit }); }
+            try { history?.Record(id,"CommitConfirmed",new { commit },deleted:measured[1].Affected); }
             catch { lost=true; }
             await Identify(db, scope, ct);
             final = await Rows.Read(db, plan, columns, timeout, ct);

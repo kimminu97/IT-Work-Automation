@@ -36,7 +36,7 @@ internal sealed class Plan
             throw new InvalidDataException();
     }
 
-    internal SqlPlan Display => sql with { Environment="FakeChangeSql", Version=Version,
+    internal SqlPlan Display(string environment) => sql with { Environment=environment, Version=Version,
         Reads=sql.Reads.Select(x=>x with { Parameters=x.Parameters.ToArray() }).ToArray(),
         Writes=sql.Writes.Select(x=>x with { Parameters=x.Parameters.ToArray() }).ToArray() };
 

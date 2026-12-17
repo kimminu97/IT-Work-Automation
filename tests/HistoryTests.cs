@@ -65,14 +65,25 @@ internal static class HistoryTests
             }
             var history=Open(Path.Combine(folder.FullName,"history.db"));
             var row=Read(history.List(new())).GetProperty("items")[0];
-            Check(row.GetProperty("state").GetString()=="Interrupted" && row.GetProperty("pending").GetBoolean());
+            var expected=phase switch { "Committed"=>"CommittedNeedsReview", "CommitConfirmed"=>"CommitUnknown", _=>"Interrupted" };
+            Check(row.GetProperty("state").GetString()==expected && row.GetProperty("pending").GetBoolean());
+            if (phase=="Committed") Check(row.GetProperty("deleted").GetInt64()==2);
+            else Check(row.GetProperty("deleted").ValueKind==JsonValueKind.Null);
             var db=new FakeChangeSql();
             var blocked=await Execute(history,db,Target with { RetireDate="2026-04-01" });
             Check(blocked.Error==Reason.Pending && db.Begins==0);
             var id=row.GetProperty("id").GetGuid();
             history.Confirm(id,Guid.NewGuid(),new("검토","가상 조회 근거"));
             var evidence=Read(history.Detail(id));
-            Check(evidence.GetProperty("state").GetString()=="Interrupted" && !evidence.GetProperty("pending").GetBoolean());
+            Check(evidence.GetProperty("state").GetString()==expected && !evidence.GetProperty("pending").GetBoolean());
+            if(phase=="Committed")
+            {
+                var stages=evidence.GetProperty("timeline").EnumerateArray().ToArray();
+                Check(stages.Any(x=>x.GetProperty("stage").GetString()=="CommitConfirmed"));
+                var proof=stages.Single(x=>x.GetProperty("stage").GetString()=="Validated").GetProperty("detail");
+                Check(proof.GetProperty("verified").GetProperty("Days").GetInt32()==2);
+                Check(proof.GetProperty("after").GetProperty("Days").GetArrayLength()==0);
+            }
             Check((await Execute(history,new())).State==Outcome.Committed);
             Console.WriteLine("PASS killed child before "+phase+" and recovered");
         }
@@ -97,11 +108,19 @@ internal static class HistoryTests
                     Check(result.Error==Reason.HistoryFailure && db.Writes.Count==0);
                 else if(stage=="CommitConfirmed")
                 {
-                    Check(result.HistoryFailed && result.Commit==Resolution.Confirmed && db.Rollbacks==0);
+                    Check(result.HistoryFailed && result.FinalHistoryFailed && result.Commit==Resolution.Confirmed && db.Rollbacks==0);
                     Check((await Execute(Open(file),new())).Error==Reason.Pending);
                 }
                 else Check(result.State==Outcome.RolledBack && db.Commits==0 && db.Rollbacks==1);
             }
+            var transient=Open(Path.Combine(folder.FullName,"transient.db"),s=>{if(s=="CommitConfirmed")throw new IOException();});
+            var durable=await Execute(transient,new());
+            Check(durable.HistoryFailed && !durable.FinalHistoryFailed && durable.Commit==Resolution.Confirmed);
+            Check(!Read(transient.Detail(durable.Id)).GetProperty("pending").GetBoolean());
+            bool sessionActive=true;
+            var early=Open(Path.Combine(folder.FullName,"early.db"),s=>{ if(s=="Running")sessionActive=false; });
+            var stopped=await Execute(early,new(),active:()=>sessionActive);
+            Check(stopped.Attempted.Length==0 && Read(early.Detail(stopped.Id)).GetProperty("state").GetString()=="StoppedBeforeDml");
             Console.WriteLine("PASS durable checkpoints / simulated disk full");
             bool active=true;
             var revocation=Open(Path.Combine(folder.FullName,"revoke.db"),s=>{ if(s=="Validated")active=false; });
@@ -155,7 +174,7 @@ internal static class HistoryTests
             Check(!contents.Contains("ignored-sensitive") && !contents.Contains("ignored-display") && !contents.Contains("Fingerprint"));
             Check(Read(Open(path).Detail(first.Id)).GetProperty("request").GetProperty("Sql").GetRawText()==snapshot.GetRawText());
             Console.WriteLine("PASS SQLite contention, corruption, unique guard, privacy, evidence, pagination");
-            foreach(var stage in new[]{"Running","Validated","CommitPending","CommitConfirmed"}) await KillAt(stage);
+            foreach(var stage in new[]{"Running","Validated","CommitPending","CommitConfirmed","Committed"}) await KillAt(stage);
         }
         finally { folder.Delete(true); }
     }

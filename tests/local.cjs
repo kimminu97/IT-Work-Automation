@@ -137,6 +137,8 @@ async function main() {
     assert.equal(await find('.profile em').count(),0);
     assert.equal(await find('.profile dl div').filter({hasText:'매장코드'}).locator('dd').textContent(),'');
     await text('.profile','[71]퇴사');
+    await text('.profile','인사발령일');
+    await text('.summary-title','처리 완료');
     await text('#notice','이미 퇴사');
     await click('[data-page=settings]');
     console.log('PASS FakeSql Field006 escaping, blank CHAR codes and completed status');

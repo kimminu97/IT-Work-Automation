@@ -17,7 +17,7 @@ internal sealed class History
 {
     internal const string Job = "IT 퇴사자 처리";
     private readonly string connectionString;
-    private readonly string environment;
+    internal string EnvironmentName { get; }
     private readonly object gate = new();
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -51,7 +51,7 @@ internal sealed class History
 
     public History(string path, string environment)
     {
-        this.environment = environment;
+        EnvironmentName = environment;
         connectionString = new SqliteConnectionStringBuilder { DataSource=path, Pooling=false, DefaultTimeout=1 }.ToString();
         Use(true,(db,tx) =>
         {
@@ -66,11 +66,25 @@ internal sealed class History
                 init.ExecuteNonQuery();
             }
             if ((long)version.ExecuteScalar()! != 1) throw new InvalidDataException();
+            // Recover only from durable events. A previous release may already have
+            // appended Interrupted to an acknowledged commit. Never erase that event.
             using var recover = Command(db,tx,"""
+                UPDATE jobs SET state='CommitConfirmed' WHERE pending=1 AND state='Interrupted'
+                  AND EXISTS(SELECT 1 FROM events e WHERE e.id=jobs.id AND stage='CommitConfirmed');
+                UPDATE jobs SET state='CommitPending' WHERE pending=1 AND state='Interrupted'
+                  AND EXISTS(SELECT 1 FROM events e WHERE e.id=jobs.id AND stage='CommitPending');
                 INSERT INTO events(id,stamp,stage,detail)
-                SELECT id,$p0,'Interrupted',json_object('Previous',state) FROM jobs
+                SELECT id,$p0,CASE state WHEN 'CommitPending' THEN 'CommitUnknown'
+                  WHEN 'CommitConfirmed' THEN 'CommittedNeedsReview' ELSE 'Interrupted' END,
+                  json_object('Previous',state) FROM jobs
                 WHERE pending=1 AND state IN ('Requested','Running','Validated','CommitPending','CommitConfirmed');
-                UPDATE jobs SET state='Interrupted' WHERE pending=1
+                UPDATE jobs SET deleted=COALESCE(deleted,(
+                  SELECT json_extract(m.value,'$.Affected') FROM events e,json_each(e.detail,'$.measured') m
+                  WHERE e.id=jobs.id AND e.stage='Validated'
+                    AND json_extract(m.value,'$.File')='DeleteAttendance.sql' LIMIT 1))
+                  WHERE pending=1 AND state='CommitConfirmed';
+                UPDATE jobs SET state=CASE state WHEN 'CommitPending' THEN 'CommitUnknown'
+                  WHEN 'CommitConfirmed' THEN 'CommittedNeedsReview' ELSE 'Interrupted' END WHERE pending=1
                   AND state IN ('Requested','Running','Validated','CommitPending','CommitConfirmed');
                 """,Now());
             return recover.ExecuteNonQuery();
@@ -92,12 +106,12 @@ internal sealed class History
         using var exists = Command(db,tx,"""
             SELECT count(*) FROM jobs WHERE pending=1 AND env=$p0 AND server=$p1 COLLATE NOCASE
             AND catalog=$p2 COLLATE NOCASE AND module=$p3 AND emp=$p4
-            """,environment,server.Server,server.Database,Plan.Module,request.Target.EmpNo);
+            """,EnvironmentName,server.Server,server.Database,Plan.Module,request.Target.EmpNo);
         var allowed = (long)exists.ExecuteScalar()! == 0;
         var stage = allowed ? "Requested" : "Blocked";
         using var add = Command(db,tx,"INSERT INTO jobs VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9,$p10,$p11,$p12,NULL)",
             request.Id.ToString(),request.Requested.ToUniversalTime().ToString("O"),
-            request.Requested.LocalDateTime.ToString("yyyy-MM-dd"),environment,server.Server,server.Database,
+            request.Requested.LocalDateTime.ToString("yyyy-MM-dd"),EnvironmentName,server.Server,server.Database,
             Plan.Module,Job,request.Target.EmpNo,request.Target.RetireDate,JsonSerializer.Serialize(request,Json),stage,allowed?1:0);
         add.ExecuteNonQuery();
         Append(db,tx,request.Id,stage,new { Confirmed=true, PendingConflict=!allowed });
@@ -119,7 +133,8 @@ internal sealed class History
         bool pending = r.State is Outcome.CommitUnknown or Outcome.RollbackUnknown or Outcome.CommittedReadFailed;
         long? deleted = r.Rollback == Resolution.Confirmed ? 0 :
             r.Commit == Resolution.Confirmed ? r.Measured.Single(x=>x.File=="DeleteAttendance.sql").Affected : null;
-        Record(r.Id,r.State.ToString(),r,pending,deleted);
+        var stage=r.State==Outcome.RolledBack && r.Attempted.Length==0 ? "StoppedBeforeDml" : r.State.ToString();
+        Record(r.Id,stage,r,pending,deleted);
     }
 
     internal void Confirm(Guid id, Guid actor, Confirmation input) => Use(true,(db,tx) =>
@@ -127,7 +142,7 @@ internal sealed class History
         if (actor==Guid.Empty || string.IsNullOrWhiteSpace(input.Reason) || string.IsNullOrWhiteSpace(input.Evidence)
             || input.Reason.Length>200 || input.Evidence.Length>500) throw new OperationError("확인 사유와 근거를 입력하세요.",400);
         using var read = Command(db,tx,"SELECT state FROM jobs WHERE id=$p0 AND pending=1",id.ToString());
-        if (read.ExecuteScalar() is not string state || state is not ("Interrupted" or "CommitUnknown" or "RollbackUnknown" or "CommittedReadFailed"))
+        if (read.ExecuteScalar() is not string state || state is not ("Interrupted" or "CommitUnknown" or "RollbackUnknown" or "CommittedReadFailed" or "CommittedNeedsReview"))
             throw new OperationError("수동 확인할 수 없는 상태입니다.");
         Append(db,tx,id,"Manual",new { Actor=actor,Previous=state,input.Reason,input.Evidence });
         using var release = Command(db,tx,"UPDATE jobs SET pending=0 WHERE id=$p0",id.ToString());

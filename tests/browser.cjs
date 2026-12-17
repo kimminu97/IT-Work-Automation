@@ -129,6 +129,8 @@ require('./server.cjs')(async ({password}) => {
       await scenario(id);
       assert.ok(await find('footer').isHidden());
       assert.ok((await find('#notice').innerText()).length > 5);
+      assert.equal(await find('.details .after').count(),0);
+      assert.doesNotMatch(await find('.attendance').innerText(),/삭제 예정/);
     }
     await scenario('9901007');
     await text('#notice','일부 항목');
@@ -245,7 +247,7 @@ require('./server.cjs')(async ({password}) => {
       await text('.profile',sample.employeeName);
       assert.equal(await profileField('매장코드').textContent(),expected);
       assert.equal(await profileField('인사발령코드').innerText(),label);
-      assert.equal(await profileField('현재 퇴사일').innerText(),'20260115');
+      assert.equal(await profileField('인사발령일').innerText(),'20260115');
       assert.match(await find('#search label:has(#retireDate)').innerText(),/퇴사일/);
       const row = column=>find('.details tr').filter({hasText:column}).locator('td');
       assert.deepEqual(await row('Field026').allTextContents(),['인사발령일','Field026','20260115','','20260331']);

@@ -13,7 +13,7 @@ namespace OperationsLab.Security;
 public static class Access
 {
     private const string Scheme = CookieAuthenticationDefaults.AuthenticationScheme;
-    public static void AddAccess(this IServiceCollection services, bool personal, bool isolated=false)
+    public static void AddAccess(this IServiceCollection services, bool personal, bool isolated=false, bool sqlLab=false)
     {
         services.AddSingleton<Sessions>();
         services.AddHostedService(sp => sp.GetRequiredService<Sessions>());
@@ -26,7 +26,7 @@ public static class Access
         services.AddDataProtection().UseEphemeralDataProtectionProvider();
         services.AddAuthentication(Scheme).AddCookie(options =>
         {
-            options.Cookie.Name = isolated ? "Phase4.Login" : "Lab.Login";
+            options.Cookie.Name = sqlLab ? "SqlLab.Login" : isolated ? "Phase4.Login" : "Lab.Login";
             options.Cookie.HttpOnly = true;
             options.Cookie.SameSite = SameSiteMode.Strict;
             options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
@@ -66,7 +66,7 @@ public static class Access
         services.AddAntiforgery(options =>
         {
             options.HeaderName = "X-CSRF";
-            options.Cookie.Name = isolated ? "Phase4.Csrf" : "Lab.Csrf";
+            options.Cookie.Name = sqlLab ? "SqlLab.Csrf" : isolated ? "Phase4.Csrf" : "Lab.Csrf";
             options.Cookie.HttpOnly = true;
             options.Cookie.SameSite = SameSiteMode.Strict;
             options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;

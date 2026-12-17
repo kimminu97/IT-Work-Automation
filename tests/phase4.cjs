@@ -20,7 +20,13 @@ async function launch(){
     await new Promise(r=>setTimeout(r,100))
   }
   assert.ok(log.includes('Now listening on: '+base));
-  const socket=net.connect('\\\\.\\pipe\\phase4-'+id);
+  // Kestrel reports listening before the single-use launch pipe is created.
+  let socket;
+  for(let i=0;i<50;i++){
+    socket=net.connect('\\\\.\\pipe\\phase4-'+id);
+    try{await once(socket,'connect');break}
+    catch(e){if(e.code!=='ENOENT'||i===49)throw e;await new Promise(r=>setTimeout(r,50))}
+  }
   const [chunk]=await once(socket,'data');socket.destroy();
   browser=await chromium.launch({channel});
   context=await browser.newContext({viewport:{width:1440,height:1000},permissions:['clipboard-read','clipboard-write']});
@@ -32,7 +38,7 @@ async function launch(){
 }
 const click=s=>page.locator(s).click();
 const see=(s,t)=>page.locator(s).filter({hasText:t}).first().waitFor();
-const snap=name=>page.screenshot({path:path.resolve(__dirname,'../artifacts/Phase4-2-'+channel+'-'+name+'.png'),fullPage:true});
+const snap=name=>page.screenshot({path:path.resolve(__dirname,'../artifacts/Phase4-3-'+channel+'-'+name+'.png'),fullPage:true});
 async function load(n){
   await page.fill('#empNo',''+(9901000+n));
   await page.fill('#retireDate','2026-03-31');
@@ -56,17 +62,19 @@ async function run(){
   assert.ok(!/fingerprint|ignored-sensitive|Field086/i.test(JSON.stringify(pre)));
   assert.equal((await (await post('test/approve',{...query,token:pre.view.token,confirmed:true,warningConfirmed:false})).json()).state,'WarningRequired');
   console.log('PASS '+channel+' auth, isolation, DTO and warning');
-  await load(6);await click('#duplicates');await see('dialog','중복 2일');
+  await load(6);await see('.profile','인사발령일');await see('.attendance','처리 제외');
+  await see('.summary-title','실행 차단');assert.equal(await page.locator('.after').count(),0);
+  assert.match(await page.locator('.writes').textContent(),/미실행/);await snap('blocked');await click('#duplicates');await see('dialog','중복 2일');
   assert.equal(await page.locator('dialog tbody tr').count(),4);
   await click('#diagnose');assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/IN \(20260401, 20260402\)/);
   await snap('duplicates');await page.keyboard.press('Escape');
   for(const [n,reason] of [[4,'일치하지'],[5,'계정이 존재하지'],[7,'직접 확인'],[8,'완료'],[9,'여러 건'],[10,'여러 건'],[11,'인사정보가 없습니다']]){
     await load(n);await see('#notice',reason);assert.ok(await page.isDisabled('#execute'))
   }
-  await load(3);await start();await see('dialog','이미 퇴사');await snap('warning');await click('dialog .outline');
+  await load(3);await see('.attendance','삭제 예정');await start();await see('dialog','이미 퇴사');await snap('warning');await click('dialog .outline');
   assert.equal((await (await post('history',{})).json()).totals[0],0);
   await load(3);await start();await click('dialog .danger');await see('.ledger h1','퇴사 처리 완료');await snap('result');
-  await load(3);await see('#notice','완료');
+  await load(3);await see('#notice','완료');await see('.summary-title','처리 완료');
   console.log('PASS policy, diagnostics, warning cancel and commit');
   for(const [n,status] of [[1,'퇴사 처리 완료'],[2,'퇴사 처리 완료'],[12,'롤백 확인'],[13,'롤백 확인'],[14,'롤백 확인'],[15,'롤백 확인'],[16,'롤백 확인'],[17,'COMMIT 결과'],[18,'ROLLBACK 결과'],[19,'최종 재조회 실패']]){
     await load(n);await start();await see('.ledger h1',status);
