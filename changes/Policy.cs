@@ -7,7 +7,7 @@ internal enum Reason
     MissingPerson, MultiplePeople, MissingAccount, MultipleAccounts, DuplicateDay, DateMismatch,
     Completed, TargetMismatch, RemainingDays, Confirmation, InvalidSession, Expired, Stale,
     SqlChanged, Identity, Schema, Query, AffectedRows, Goal, Cancelled, Deadlock, Timeout,
-    CommitUnknown, RollbackUnknown, FinalRead, LockTimeout, HistoryFailure, Pending
+    CommitUnknown, RollbackUnknown, FinalRead, LockTimeout, HistoryFailure, Pending, WaitCancelled, WaitTimeout
 }
 internal sealed record Issue(Reason Code, string Message);
 internal sealed record Duplicate(string Date, int Count, DayKey[] Keys);

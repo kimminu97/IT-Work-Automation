@@ -10,9 +10,9 @@ for(const el of ['[data-page=settings]','[data-page=dashboard]','#disconnect']) 
 await identity();
 const config=await api('test');
 const sqlTest=config.environment==='MSSQL Test';
-$('.aside-end b').textContent='Phase 4-3 테스트';
+$('.aside-end b').textContent='Phase 4-4A 테스트';
 $('.mock').textContent=config.environment+' · 테스트 전용';
-$('#readOnly').innerHTML=sqlTest?'<strong>독립 SQL Server 테스트 · 실제 DML 실행</strong>'+esc(config.server)+' / '+esc(config.database)+' · 합성 데이터만 사용합니다.':'<strong>합성 데이터 전용</strong>fixture / LocalDatabase · 실제 SQL Server에 연결하지 않습니다. 테스트 시나리오를 선택하세요.';
+$('#readOnly').innerHTML=sqlTest?'<strong>[TEST] 전용 MSSQL 테스트 환경 · 독립 SQL Server 테스트</strong>'+esc(config.server)+' / '+esc(config.database)+' · 합성 데이터에 실제 변경이 반영됩니다.':'<strong>합성 데이터 전용</strong>fixture / LocalDatabase · 실제 SQL Server에 연결하지 않습니다. 테스트 시나리오를 선택하세요.';
 $('#readOnly').hidden=false;
 $('#reset').textContent='테스트 초기화';
 $('#menu').onclick=()=>document.body.classList.toggle('toggle');
@@ -53,6 +53,16 @@ async function inspect(){
   $('#results').innerHTML=render(v);
   say(r.state==='Ready'?'테스트 실행 가능 · 변경 예정 내역을 확인하세요.':
     (r.state==='Blocked'?'퇴사 처리를 실행할 수 없습니다. ':'')+v.message,r.state==='Ready'?'success':'warning');
+  if(r.blocks.length>1){
+    const list=document.createElement('ul');
+    for(const block of r.blocks){
+      const item=document.createElement('li');
+      item.textContent=block.message;
+      item.dataset.reason=block.code;
+      list.append(item);
+    }
+    notice.replaceChildren('실행 차단 사유 '+r.blocks.length+'건',list);
+  }
   if(v.status==='completed')say(v.message,'success');
   if(r.blocks.some(b=>b.code==='DateMismatch'))notice.append(' 기존 '+v.data.people[0].Field026+' · 입력 '+v.target.retireDate+' · 기존 퇴사일 확인 후 다시 조회하세요.');
   if(r.duplicates.length){
@@ -61,9 +71,10 @@ async function inspect(){
   }
   const sql=r.executionSql;
   $('#copy').onclick=()=>copy(v.sql.writes.map(s=>s.text).join('\n'));
-  $('#copy').insertAdjacentHTML('afterend','<button type="button" id="copy-execution" class="outline">전체 실행 SQL 복사</button>');
+  $('#copy').insertAdjacentHTML('afterend','<button type="button" id="copy-execution" class="outline">변경·검증 SQL 복사</button>');
   $('#copy-execution').onclick=()=>copy(sql.commands.map(s=>s.text+sql.meter).join('\nGO\n'));
   $('#results').insertAdjacentHTML('beforeend',`<details class="panel"><summary>변경 SQL 실행 구성 및 파라미터</summary>
+    <p>복사본에는 프로그램 내부 트랜잭션 로직과 파라미터 선언이 포함되지 않습니다.</p>
     <p>각 업무 SQL 직후에 고정 검증 SQL을 실행하여 영향 행 수와 트랜잭션 상태 및 중첩 수준을 확인합니다.</p>
     ${sql.commands.map(s=>`<h3>${esc(s.file)} · 업무 SQL 원문</h3><pre>${esc(s.text)}</pre>
       <h4>바인딩 값과 SQL 타입</h4><pre>${esc(s.parameters.join('\n'))}</pre>
@@ -101,9 +112,39 @@ exec.onclick=()=>{
   ask('퇴사 처리를 실행하시겠습니까?',info,'퇴사 처리 실행',()=>{
     if(r.state!=='WarningRequired')return execute(r,false);
     ask('이미 퇴사 처리된 직원입니다.',`<p>해당 직원은 이미 퇴사 처리되어 있으나 퇴사일 이후 근태기록이 존재합니다. 기존 퇴사 처리 SQL을 그대로 실행하시겠습니까?</p>${info}
-      <p>현재 인사발령코드 ${esc(v.data.people[0].Field025)} · 현재 퇴사일 ${esc(v.data.people[0].Field026)}<br>인사정보 및 계정 UPDATE도 함께 실행됩니다.</p>`,'그대로 실행',()=>execute(r,true))
+      <p>현재 인사발령코드 ${esc(v.data.people[0].Field025)} · 현재 인사발령일 ${esc(v.data.people[0].Field026)}<br>인사정보 및 계정 UPDATE도 함께 실행됩니다.</p>`,'그대로 실행',()=>execute(r,true))
   })
 };
+// Poll only this authenticated session's execution. A lost response never implies a rollback.
+function watch(id){
+  let ended=false, timer, previous;
+  async function poll(){
+    try{
+      const {stage}=await api('test/progress/'+id);
+      if(ended)return;
+      if(stage && stage!==previous){
+        previous=stage;
+        if(stage==='Waiting'){
+          say('실행 대기 중 · 실행 권한을 기다리고 있습니다. 최대 30초 안에 권한을 얻으면 데이터를 다시 확인합니다. ','');
+          const button=document.createElement('button');
+          button.type='button';button.className='outline';button.id='cancelWait';button.textContent='대기 취소';
+          button.onclick=async()=>{
+            button.disabled=true;
+            try{
+              const r=await api('test/cancel-wait',{id});
+              if(!ended && r.cancelled)say('대기 취소 요청 중','');
+            }catch{if(!ended)button.disabled=false}
+          };
+          notice.append(button);
+        }else if(stage==='Checking')say('실행 전 재검증 중 · '+id,'');
+        else if(stage==='Processing')say('처리 중 · '+id,'');
+      }
+    }catch{ /* The execute response and durable history determine the outcome. */ }
+    if(!ended)timer=setTimeout(poll,250);
+  }
+  timer=setTimeout(poll,40);
+  return ()=>{ended=true;clearTimeout(timer)};
+}
 function execute(r,warningConfirmed){
   if(review!==r||!check.checked)return;
   task(async()=>{
@@ -113,12 +154,22 @@ function execute(r,warningConfirmed){
     if(!a.token)return say(label(a.state)+' · 다시 조회하세요.');
     const id=a.executionId;
     say('실행 요청 중 · '+id,'');
+    const stop=watch(id);
+    window.scrollTo(0,0);
     let result;
     try{result=await api('test/execute',{...input,token:a.token})}
-    catch{say('응답을 확인하지 못했습니다. 재실행하지 말고 작업 이력을 확인하세요. 실행 ID '+id);return}
-    const extra=result.error==='Pending'?'같은 사원의 미확정 작업을 먼저 확인하세요.':result.error==='HistoryFailure'?'필수 이력 저장 실패':result.guidance||'';
+    catch{say('결과 확인 필요 · 응답을 확인하지 못했습니다. 재실행하지 말고 작업 이력을 확인하세요. 실행 ID '+id);return}
+    finally{stop()}
+    const blocked={WaitCancelled:'대기를 취소했습니다.',WaitTimeout:'실행 대기 제한 30초가 지났습니다.',
+      Expired:'승인이 만료되었습니다.',InvalidSession:'세션 또는 연결 설정이 변경되었습니다.',Stale:'승인 또는 조회 데이터가 변경되었습니다.'};
+    if(blocked[result.error]&&!result.dmlAttempted){
+      say('실행 차단 · '+blocked[result.error]+' 다시 조회한 후 실행하세요. 변경 SQL 미실행 · '+id);
+      return;
+    }
+    const extra=result.error==='Pending'?'선행 작업의 미확정 이력을 먼저 확인하세요.':result.error==='HistoryFailure'?'필수 이력 저장 실패':result.guidance||'';
     const outcome=!result.dmlAttempted?'변경 SQL 미실행 · '+(result.state==='RolledBack'?'사전 검증 중단':label(result.state)):label(result.state);
-    say(outcome+' · '+id+' '+extra+(result.finalHistoryFailed?' 최종 기록 실패 · 이력과 DB 확인 필요':result.historyFailed?' 중간 기록 오류 · 최종 증거 저장됨':''),result.state==='Committed'&&!result.historyFailed?'success':'warning');
+    const status=result.finalHistoryFailed||result.guidance?'결과 확인 필요':result.state==='Committed'?'처리 완료':result.rollback==='Confirmed'?'롤백 완료':'실행 차단';
+    say(status+' · '+outcome+' · '+id+' '+extra+(result.finalHistoryFailed?' 최종 기록 실패 · 이력과 DB 확인 필요':result.historyFailed?' 중간 기록 오류 · 최종 증거 저장됨':''),result.state==='Committed'&&!result.historyFailed?'success':'warning');
     if(result.finalHistoryFailed){
       $('#results').textContent='COMMIT '+result.commit+' / ROLLBACK '+result.rollback+' · 측정 '+result.measured.map(m=>m.file+' '+m.affected).join(', ');
       return

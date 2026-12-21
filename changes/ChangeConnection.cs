@@ -27,15 +27,7 @@ internal sealed class ChangeConnection : IChangeConnection
     {
         if (settings!=LabTarget.Settings || password!=null || System.Transactions.Transaction.Current != null)
             throw new InvalidOperationException();
-        LabTarget.CheckLocal();
-        var connection = ConnectionFactory.CreateConnection(settings, password, SqlCatalog.Database);
-        try
-        {
-            await connection.OpenAsync(ct);
-            await LabTarget.Verify(connection,ct);
-            return new ChangeConnection(connection, plan);
-        }
-        catch { await connection.DisposeAsync(); throw; }
+        return new ChangeConnection(await LabTarget.Open(ct), plan);
     }
 
     public async Task Begin(CancellationToken ct)

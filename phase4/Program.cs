@@ -23,7 +23,7 @@ return await LabHost.RunAsync([],url=>
     using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url){ UseShellExecute=true });
 }, new Offline(), (app,folder)=>
 {
-    TestRoutes.Map(app,folder,"FakeChangeSql","fixture",Lab.Scenarios,
+    TestRoutes.Map(app,folder,ExecutionKind.Mock,"FakeChangeSql","fixture",Lab.Scenarios,
         Lab.Scenarios.Select((_,i)=>(9901001+i).ToString()).ToArray(),true,
         (user,sessions,history)=>new Lab(user,sessions,history).Engine);
 });

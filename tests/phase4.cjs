@@ -38,7 +38,7 @@ async function launch(){
 }
 const click=s=>page.locator(s).click();
 const see=(s,t)=>page.locator(s).filter({hasText:t}).first().waitFor();
-const snap=name=>page.screenshot({path:path.resolve(__dirname,'../artifacts/Phase4-3A-'+channel+'-'+name+'.png'),fullPage:true});
+const snap=name=>page.screenshot({path:path.resolve(__dirname,'../artifacts/Phase4-3C-'+channel+'-'+name+'.png'),fullPage:true});
 async function load(n){
   await page.fill('#empNo',''+(9901000+n));
   await page.fill('#retireDate','2026-03-31');
@@ -59,6 +59,21 @@ async function run(){
   const pre=await (await post('test/inspect',query)).json();
   assert.equal(pre.view.planned.days,pre.view.data.days.length);
   assert.equal(pre.view.employeeName,'가상 사원');
+  const invalid={...query,token:require('node:crypto').randomUUID()};
+  const denied=[];
+  for(let i=0;i<2;i++){
+    const r=await (await post('test/execute',invalid)).json();
+    assert.equal(r.error,'Stale');
+    assert.equal(r.dmlAttempted,false);
+    denied.push(r.id);
+  }
+  assert.notEqual(denied[0],denied[1]);
+  const audit=fs.readFileSync(path.join(os.tmpdir(),'Phase4-'+id,'ITOperationsLab','security.jsonl'),'utf8')
+    .trim().split(/\r?\n/).map(line=>JSON.parse(line)).filter(row=>row.Event==='IT.NoDml.Stale');
+  assert.deepEqual(audit.map(row=>row.Target),denied);
+  assert.ok(!JSON.stringify(audit).includes(invalid.token) && !JSON.stringify(audit).includes(query.target.empNo));
+  assert.equal((await (await post('history',{})).json()).totals[0],0);
+  console.log('PASS no-DML audit, distinct IDs, no token/employee, zero business totals');
   assert.equal(pre.executionSql.commands.length,3);
   assert.match(pre.executionSql.meter,/ROWCOUNT_BIG\(\).*XACT_STATE\(\).*@@TRANCOUNT/);
   assert.match(pre.executionSql.commands[0].parameters.join(' '),/@RetireDate = 20260331 \(Decimal\(8,0\)\)/);
@@ -70,6 +85,8 @@ async function run(){
   await click('#copy');
   const original=await page.evaluate(()=>navigator.clipboard.readText());
   assert.ok(!original.includes('ROWCOUNT_BIG()'));
+  assert.equal(await page.locator('#copy-execution').textContent(),'변경·검증 SQL 복사');
+  assert.match(await page.locator('#results').textContent(),/트랜잭션 로직과 파라미터 선언/);
   await click('#copy-execution');
   const full=await page.evaluate(()=>navigator.clipboard.readText());
   assert.equal((full.match(/ROWCOUNT_BIG\(\)/g)||[]).length,3);
@@ -87,6 +104,8 @@ async function run(){
   for(const [n,reason] of [[4,'일치하지'],[5,'계정이 존재하지'],[7,'직접 확인'],[8,'완료'],[9,'여러 건'],[10,'여러 건'],[11,'인사정보가 없습니다']]){
     await load(n);await see('#notice',reason);assert.ok(await page.isDisabled('#execute'))
   }
+  await load(7);
+  assert.deepEqual(await page.locator('#notice li').evaluateAll(items=>items.map(item=>item.dataset.reason)),['MissingAccount','DuplicateDay']);
   await load(3);await see('.attendance','삭제 예정');await start();await see('dialog','이미 퇴사');await snap('warning');await click('dialog .outline');
   assert.equal((await (await post('history',{})).json()).totals[0],0);
   await load(3);await start();await click('dialog .danger');await see('.ledger h1','퇴사 처리 완료');await snap('result');

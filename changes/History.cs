@@ -11,6 +11,8 @@ internal sealed record Filter(string? From=null, string? To=null, string? Employ
     string? Job=null, string? Environment=null, string? State=null, int Page=1);
 internal sealed record Confirmation(string Reason, string Evidence);
 
+internal enum ExecutionKind { Unknown, Mock, SqlServer }
+
 // One recovery pass per exclusive host lease. Immutable request + append-only evidence.
 // jobs.state, pending and deleted are a projection updated in the same SQLite transaction.
 internal sealed class History
@@ -18,6 +20,7 @@ internal sealed class History
     internal const string Job = "IT 퇴사자 처리";
     private readonly string connectionString;
     internal string EnvironmentName { get; }
+    internal ExecutionKind Kind { get; }
     private readonly object gate = new();
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -49,8 +52,11 @@ internal sealed class History
         }
     }
 
-    public History(string path, string environment)
+    public History(string path, string environment, ExecutionKind kind)
     {
+        if(kind is not (ExecutionKind.Mock or ExecutionKind.SqlServer) || string.IsNullOrWhiteSpace(environment))
+            throw new InvalidOperationException("Unknown execution environment");
+        Kind=kind;
         EnvironmentName = environment;
         connectionString = new SqliteConnectionStringBuilder { DataSource=path, Pooling=false, DefaultTimeout=1 }.ToString();
         Use(true,(db,tx) =>
@@ -100,13 +106,19 @@ internal sealed class History
         add.ExecuteNonQuery();
     }
 
+    internal bool HasPending() => Use(false,(db,tx) =>
+    {
+        using var query = Command(db,tx,"SELECT EXISTS(SELECT 1 FROM jobs WHERE pending=1)");
+        return Convert.ToInt64(query.ExecuteScalar()) != 0;
+    });
+
     internal bool Request(Entry request) => Use(true,(db,tx) =>
     {
         var server = request.Scope.Identity;
         using var exists = Command(db,tx,"""
-            SELECT count(*) FROM jobs WHERE pending=1 AND env=$p0 AND server=$p1 COLLATE NOCASE
-            AND catalog=$p2 COLLATE NOCASE AND module=$p3 AND emp=$p4
-            """,EnvironmentName,server.Server,server.Database,Plan.Module,request.Target.EmpNo);
+            SELECT count(*) FROM jobs WHERE pending=1 AND server=$p1 COLLATE NOCASE
+            AND catalog=$p2 COLLATE NOCASE AND module=$p3 AND ($p5=1 OR (env=$p0 AND emp=$p4))
+            """,EnvironmentName,server.Server,server.Database,Plan.Module,request.Target.EmpNo,Kind==ExecutionKind.SqlServer ? 1 : 0);
         var allowed = (long)exists.ExecuteScalar()! == 0;
         var stage = allowed ? "Requested" : "Blocked";
         using var add = Command(db,tx,"INSERT INTO jobs VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9,$p10,$p11,$p12,NULL)",

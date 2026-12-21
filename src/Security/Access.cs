@@ -12,6 +12,9 @@ namespace OperationsLab.Security;
 
 public static class Access
 {
+    // Only isolated endpoints opt in. Execute reacquires the session gate after queueing.
+    public sealed class DeferredExecution;
+    public sealed class ExecutionProgress;
     private const string Scheme = CookieAuthenticationDefaults.AuthenticationScheme;
     public static void AddAccess(this IServiceCollection services, bool personal, bool isolated=false, bool sqlLab=false)
     {
@@ -114,7 +117,13 @@ public static class Access
             var session = sessions.Find(context.User);
             if (session == null) { await context.ChallengeAsync(); return; }
             var lab = session.Lab;
-            await lab.Gate.WaitAsync(context.RequestAborted);
+            var metadata=context.GetEndpoint()?.Metadata;
+            // Deferred handlers claim an atomic ticket or signal its cancellation.
+            // Execute takes the session gate inside its wait budget before using the settings.
+            bool deferred=metadata?.GetMetadata<DeferredExecution>()!=null;
+            bool held=!deferred && !(HttpMethods.IsGet(request.Method) && metadata?.GetMetadata<ExecutionProgress>()!=null
+                && !request.Headers.ContainsKey("X-Lab-Revision"));
+            if(held) await lab.Gate.WaitAsync(context.RequestAborted);
             try
             {
                 if (sessions.Current(session) is not { } account) { await context.ChallengeAsync(); return; }
@@ -130,10 +139,13 @@ public static class Access
                     || request.Path.StartsWithSegments("/api/retirement/execute"))
                     lab.RequireMock();
                 if (request.Headers.TryGetValue("X-Lab-Revision", out var version) && version != lab.Revision.ToString())
+                {
+                    if(deferred) context.RequestServices.GetRequiredService<Audit>().Write(session.Owner,"IT.NoDml.Revision",false);
                     throw new OperationError("다른 화면에서 설정이 변경되었습니다. 화면을 새로 고치세요.");
+                }
                 await next(context);
             }
-            finally { lab.Gate.Release(); }
+            finally { if(held) lab.Gate.Release(); }
         }
         finally { if (mutation) sessions.Changes.Release(); }
     }

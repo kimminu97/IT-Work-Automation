@@ -17,6 +17,7 @@ internal sealed record Scope(Guid Actor, Guid Session, Guid Revision, ServerIden
 internal sealed record Preview(Outcome State, Guid? Token, Counts? Expected, Decision? Policy, Reason? Error,
     Review? View=null, Guid? ExecutionId=null)
 {
+    internal int? SqlErrorNumber { get; init; }
     internal WritePreview? ExecutionSql { get; init; }
 }
 internal sealed record Measurement(string File, long Affected);
@@ -27,6 +28,7 @@ internal sealed record Result(Guid Id, DateTimeOffset Started, DateTimeOffset En
 {
     internal FailureKind? Failure { get; init; }
     internal int? SqlErrorNumber { get; init; }
+    public double QueueMs { get; init; }
     public bool HistoryFailed { get; init; }
     public bool FinalHistoryFailed { get; init; }
     public string[] Attempted { get; init; } = [];
@@ -44,18 +46,42 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
     // The host must resolve credentials from the same live session and revision under its gate.
     // No credentials are copied into a ticket or a result.
     internal static ChangeEngine ForSqlServer(string root, TimeProvider clock, SemaphoreSlim gate,
-        Func<Scope?> current, Func<Scope, SaveSettings> resolve, History history) =>
+        Func<Scope?> current, Func<Scope, SaveSettings> resolve, History history, Action<string,double>? timings=null) =>
         new(root, clock, gate, current, (scope, plan, ct) =>
         {
             var input = resolve(scope);
-            if (history.EnvironmentName != LabTarget.EnvironmentName || !LabTarget.Accepts(scope.Identity) ||
+            if (history.Kind != ExecutionKind.SqlServer || !LabTarget.Accepts(scope.Identity) ||
                 input.Settings.CommandTimeout != scope.Timeout) throw new InvalidOperationException();
             return ChangeConnection.Open(input.Settings, input.Password, plan, ct);
-        }, history ?? throw new ArgumentNullException(nameof(history)));
+        }, history ?? throw new ArgumentNullException(nameof(history))) { Timings=timings };
 
     private sealed record Ticket(Scope Scope, Target Target, Plan Plan, Field[] Schema, Rows Snapshot,
-        DateTimeOffset Expires, bool Warning, bool Approved = false, bool WarningConfirmed = false, Guid ExecutionId=default);
-    private readonly Dictionary<Guid, Ticket> tickets = [];
+        DateTimeOffset Expires, bool Warning, bool Approved = false, bool WarningConfirmed = false, Guid ExecutionId=default, long Generation=0);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid,Ticket> tickets = new();
+
+    // Shared by all IT engines in this process. Inspection and approval never enter it.
+    private static readonly SemaphoreSlim execution = new(1,1);
+    private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(30);
+    private long generation;
+    private sealed class Request : IDisposable
+    {
+        internal readonly CancellationTokenSource Stop = new();
+        internal volatile string Stage = "Waiting";
+        internal bool Cancel()
+        {
+            lock(this)
+            {
+                if(Stage!="Waiting") return false;
+                Stage="Cancelling";
+                Stop.Cancel();
+                return true;
+            }
+        }
+        public void Dispose() { lock(this) { Stage="Done"; Stop.Dispose(); } }
+    }
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid,Request> active=new();
+    internal string? Progress(Guid id)=>active.TryGetValue(id,out var r)?r.Stage:null;
+    internal bool CancelWait(Guid id)=>active.TryGetValue(id,out var r) && r.Cancel();
 
     private Scope Require(Guid revision)
     {
@@ -73,7 +99,7 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
     private Guid Add(Ticket ticket)
     {
         var key = Guid.NewGuid();
-        tickets.Add(key, ticket);
+        if(!tickets.TryAdd(key,ticket with {Generation=generation})) throw new InvalidOperationException();
         return key;
     }
 
@@ -90,6 +116,7 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
         try
         {
             // New input supersedes any pending approval for this workflow.
+            generation++;
             tickets.Clear();
             var scope = Require(revision);
             reason = Reason.SqlChanged;
@@ -125,7 +152,7 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
         catch (Exception ex)
         {
             tickets.Clear();
-            return new(Outcome.Refresh, null, null, null, Error(ex, reason));
+            return new(Outcome.Refresh, null, null, null, Error(ex, reason)) { SqlErrorNumber=(ex as SqlException)?.Number };
         }
         finally { gate.Release(); }
     }
@@ -133,7 +160,7 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
     internal async Task Cancel(Guid token)
     {
         await gate.WaitAsync();
-        try { tickets.Remove(token); }
+        try { tickets.TryRemove(token,out _); }
         finally { gate.Release(); }
     }
 
@@ -143,7 +170,7 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
         await gate.WaitAsync(ct);
         try
         {
-            if (!tickets.Remove(token, out var ticket) || ticket.Approved || !Valid(ticket, target, revision))
+            if (!tickets.TryRemove(token, out var ticket) || ticket.Approved || !Valid(ticket, target, revision))
                 return new(Outcome.Refresh, null, null, null, Reason.Stale);
             if (!confirmed) return new(Outcome.Blocked, null, null, null, Reason.Confirmation);
             if (ticket.Warning && !warningConfirmed)
@@ -160,7 +187,7 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
             var permit = Add(ticket with { Approved = true, WarningConfirmed = ticket.Warning && warningConfirmed, ExecutionId=id });
             return new(Outcome.Approved, permit, ticket.Snapshot.Counts, null, null, ExecutionId:id);
         }
-        catch { return new(Outcome.Refresh, null, null, null, Reason.Stale); }
+        catch (Exception ex) { return new(Outcome.Refresh, null, null, null, Reason.Stale) { SqlErrorNumber=(ex as SqlException)?.Number }; }
         finally { gate.Release(); }
     }
 
@@ -178,6 +205,10 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
         internal FailureKind Kind { get; } = kind;
     }
 
+    internal Action<string,double>? Timings { get; init; }
+    private void Elapsed(string step,long start) =>
+        Timings?.Invoke(step,System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+
     private static async Task<long> Measure(IChangeConnection db, SqlCommand cmd, CancellationToken ct)
     {
         await using var r = await db.ReadAsync(cmd, ct);
@@ -191,7 +222,7 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
         return rows;
     }
 
-    internal async Task<Result> Execute(Guid token, Target target, Guid revision, CancellationToken ct = default)
+    internal async Task<Result> Execute(Guid token, Target target, Guid revision, CancellationToken ct = default, SemaphoreSlim? sessionGate=null)
     {
         var id = Guid.NewGuid();
         var started = clock.GetUtcNow();
@@ -206,12 +237,13 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
         bool recorded=false, lost=false;
         FailureKind? failure = null;
         int? sqlErrorNumber = null;
+        double queueMs=0;
         Result Finish(Outcome state, Reason? error = null)
         {
             var result = new Result(id, started, clock.GetUtcNow(),
             scope?.Actor, scope?.Identity, revision, target, approved?.Plan.Values, approved?.Plan.SourceHash,
             approved?.Snapshot.Counts, measured.ToArray(), verified, before, after, final,
-            approved?.WarningConfirmed == true, state, commit, rollback, error, policy) { Attempted=attempted.ToArray(), HistoryFailed=lost, Failure=failure, SqlErrorNumber=sqlErrorNumber };
+            approved?.WarningConfirmed == true, state, commit, rollback, error, policy) { QueueMs=queueMs, Attempted=attempted.ToArray(), HistoryFailed=lost, Failure=failure, SqlErrorNumber=sqlErrorNumber };
             if (recorded)
             {
                 try { history!.Finish(result); }
@@ -220,15 +252,43 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
             return result;
         }
 
-        // Consume under the gate even when the caller has already cancelled.
-        await gate.WaitAsync(CancellationToken.None);
+        // Claim atomically without waiting behind an executing request. Recheck generation under gate.
+        var start=System.Diagnostics.Stopwatch.GetTimestamp();
+        if(!tickets.TryRemove(token,out var t) || !t.Approved) return Finish(Outcome.Blocked,Reason.Stale);
+        id=t.ExecutionId;
+        using var request=new Request();
+        if(!active.TryAdd(id,request)) return Finish(Outcome.Blocked,Reason.Stale);
+        bool acquired=false,sessionHeld=false,engineHeld=false;
         IChangeConnection? db = null;
         bool began = false;
         var phase = Reason.InvalidSession;
         try
         {
-            if (!tickets.Remove(token, out var t) || !t.Approved) return Finish(Outcome.Blocked, Reason.Stale);
+            using(var linked=CancellationTokenSource.CreateLinkedTokenSource(ct,request.Stop.Token))
+            {
+                TimeSpan ElapsedWait()=>System.Diagnostics.Stopwatch.GetElapsedTime(start);
+                async Task<bool> Take(SemaphoreSlim resource)
+                {
+                    var left=WaitLimit-ElapsedWait();
+                    return left>TimeSpan.Zero && await resource.WaitAsync(left,linked.Token);
+                }
+                try
+                {
+                    acquired=await Take(execution);
+                    if(acquired && sessionGate!=null) sessionHeld=await Take(sessionGate);
+                    if(acquired && (sessionGate==null || sessionHeld)) engineHeld=await Take(gate);
+                }
+                catch(OperationCanceledException) when(linked.IsCancellationRequested) { }
+                lock(request)
+                {
+                    queueMs=ElapsedWait().TotalMilliseconds;
+                    if(linked.IsCancellationRequested) return Finish(Outcome.Blocked,Reason.WaitCancelled);
+                    if(!engineHeld || queueMs>=WaitLimit.TotalMilliseconds) return Finish(Outcome.Blocked,Reason.WaitTimeout);
+                    request.Stage="Checking";
+                }
+            }
             scope = Require(revision);
+            if(t.Generation!=generation) return Finish(Outcome.Refresh,Reason.Stale);
             if (t.Expires <= clock.GetUtcNow()) return Finish(Outcome.Refresh, Reason.Expired);
             if (!Valid(t, target, revision)) return Finish(Outcome.Refresh, Reason.Stale);
             approved = t;
@@ -258,7 +318,9 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
             phase=Reason.Query;
             await db.Begin(ct);
             began = true;
+            var tick=System.Diagnostics.Stopwatch.GetTimestamp();
             before = await Rows.Read(db, plan, columns, timeout, ct);
+            Elapsed("transactionRead",tick);
             phase = Reason.Schema;
             if (!(await WriteSchema.Check(db, plan, timeout, ct)).SequenceEqual(fields)) throw new InvalidDataException();
             policy = Policy.Evaluate(target, before);
@@ -267,6 +329,7 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
                 (policy.Warning != null) != t.WarningConfirmed)
                 throw new InvalidDataException();
 
+            request.Stage="Processing";
             int[] expected = [1, t.Snapshot.Days.Length, 1];
             string[] files = ["UpdateEmployee.sql", "DeleteAttendance.sql", "UpdateAccount.sql"];
             for (int i = 0; i < 3; ++i)
@@ -275,7 +338,9 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
                 phase = Reason.AffectedRows;
                 using var cmd = plan.Command(i, true, columns, timeout);
                 attempted.Add(files[i]);
+                tick=System.Diagnostics.Stopwatch.GetTimestamp();
                 var actual = await Measure(db, cmd, ct);
+                Elapsed(files[i],tick);
                 measured.Add(new(files[i], actual));
                 if (actual != expected[i])
                 {
@@ -301,8 +366,10 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
             phase=Reason.InvalidSession;
             if (!Valid(t,target,revision)) throw new InvalidOperationException();
             commit = Resolution.Unknown;
+            tick=System.Diagnostics.Stopwatch.GetTimestamp();
             await db.Commit();
             commit = Resolution.Confirmed;
+            Elapsed("commit",tick);
             try { history?.Record(id,"CommitConfirmed",new { commit },deleted:measured[1].Affected); }
             catch { lost=true; }
             await Identify(db, scope, ct);
@@ -320,7 +387,11 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
                 sqlErrorNumber = sqlError.Number;
             }
             if (ex is MeterException meterError) failure = meterError.Kind;
-            var reason = Error(ex, phase);
+            // SqlClient may surface a client attention as SqlException instead of cancellation.
+            // Keep the provider number and the rollback result independently.
+            var reason = ct.IsCancellationRequested && ex is SqlException { Number: 0 } attention &&
+                attention.Errors.Cast<SqlError>().All(e=>e.Number==0 && e.Class==11)
+                ? Reason.Cancelled : Error(ex, phase);
             if (!began) return Finish(Outcome.Refresh, reason);
             rollback = Resolution.Unknown;
             try { await db!.Rollback(); }
@@ -333,7 +404,10 @@ internal sealed class ChangeEngine(string root, TimeProvider clock, SemaphoreSli
             // Disposal cannot establish or reverse a commit acknowledgement.
             try { if (db != null) await db.DisposeAsync(); }
             catch { /* Keep the explicit transaction outcome. */ }
-            gate.Release();
+            if(engineHeld) gate.Release();
+            if(sessionHeld) sessionGate!.Release();
+            active.TryRemove(id,out _);
+            if(acquired) execution.Release();
         }
     }
 }

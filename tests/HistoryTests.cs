@@ -12,7 +12,7 @@ internal static class HistoryTests
         if (!value) throw new InvalidDataException(message);
     }
     private static History Open(string file,Action<string>? fault=null) =>
-        new(file,"FakeChangeSql"){ BeforeSave=fault };
+        new(file,"FakeChangeSql",ExecutionKind.Mock){ BeforeSave=fault };
     private static JsonElement Read(object item)=>JsonSerializer.SerializeToElement(item);
     private static async Task<Result> Execute(History history,FakeChangeSql db,Target? input=null,
         Func<bool>? active=null,string? root=null)
@@ -95,6 +95,26 @@ internal static class HistoryTests
         var folder=Directory.CreateTempSubdirectory();
         try
         {
+            foreach(var kind in new[]{ExecutionKind.Mock,ExecutionKind.SqlServer})
+            {
+                var file=Path.Combine(folder.FullName,kind+".db");
+                var initial=new History(file,"label",kind);
+                var pending=await Execute(initial,new(){Fault="commit"});
+                Check(pending.State==Outcome.CommitUnknown);
+                var journal=new History(file,kind==ExecutionKind.Mock?"label":"changed-label",kind);
+                var otherEmployee=await Execute(journal,new(){Number="0001010"},new("0001010",Target.RetireDate));
+                Check(kind==ExecutionKind.Mock?otherEmployee.State==Outcome.Committed:
+                    otherEmployee.Error==Reason.Pending && otherEmployee.Attempted.Length==0);
+                Check((await Execute(journal,new())).Error==Reason.Pending);
+                journal.Confirm(pending.Id,Guid.NewGuid(),new("test","manual evidence"));
+                Check(!journal.HasPending());
+            }
+            foreach(var kind in new[]{ExecutionKind.Unknown,(ExecutionKind)77})
+            {
+                try { _=new History(Path.Combine(folder.FullName,"invalid.db"),"label",kind); throw new InvalidDataException(); }
+                catch(InvalidOperationException) { }
+            }
+            Console.WriteLine("PASS explicit SQL module pending across labels, Mock employee policy, unknown denied");
             foreach(var stage in new[]{"Requested","Running","Validated","CommitPending","CommitConfirmed"})
             {
                 var file=Path.Combine(folder.FullName,stage+".db");

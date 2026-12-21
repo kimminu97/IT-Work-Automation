@@ -72,6 +72,7 @@ public static class LabHost
         builder.Services.AddSingleton(new SqlCatalog(Path.Combine(builder.Environment.ContentRootPath, "Retirement", "Sql")));
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton(users);
+        if (isolated && sqlLab && launch!=null) builder.Services.AddSingleton(launch);
         builder.Services.AddSingleton(audit);
         builder.Services.AddAccess(personal,isolated,isolated && sqlLab);
         builder.Services.AddSingleton(factory);

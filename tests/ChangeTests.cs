@@ -1,4 +1,5 @@
 using System.Data;
+using Microsoft.Data.SqlClient.Server;
 using System.Text.Json;
 using OperationsLab.Changes;
 using OperationsLab.Infrastructure.SqlServer;
@@ -12,10 +13,11 @@ internal sealed class ChangeTests
     private readonly Guid revision = Guid.NewGuid();
     private Scope? scope;
     private readonly ChangeEngine engine;
+    private readonly SemaphoreSlim localGate=new(1,1);
     private ChangeTests(string? root = null)
     {
         scope = new(Guid.NewGuid(), Guid.NewGuid(), revision, db.Identity, 17);
-        engine = new(root ?? AppContext.BaseDirectory, clock, new(1), () => scope, db.Open);
+        engine = new(root ?? AppContext.BaseDirectory, clock, localGate, () => scope, db.Open);
     }
 
     private static void Check(bool ok, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(ok))] string? expr = null)
@@ -39,6 +41,76 @@ internal sealed class ChangeTests
         var p = await Inspect();
         Check(p.State == Outcome.Blocked && p.Token == null && p.Policy!.Warning == null &&
             p.Policy.Blocks.Any(b => b.Code == reason) && db.Begins == begins);
+    }
+
+    private static async Task LockBudget()
+    {
+        // Hold the first execution at its session gate, queue a second, then let the
+        // second wait on its engine gate. No individual wait is allowed a fresh 30s.
+        var owner=new ChangeTests();
+        var next=new ChangeTests();
+        using var session=new SemaphoreSlim(0,1);
+        var first=owner.engine.Execute(await owner.Permit(),Input,owner.revision,default,session);
+        var permit=await next.Permit();
+        await next.localGate.WaitAsync();
+        using var other=new SemaphoreSlim(1,1);
+        var second=next.engine.Execute(permit,Input,next.revision,default,other);
+        await Task.Delay(3000);
+        session.Release();
+        Check((await first).State==Outcome.Committed);
+        var timeout=await second;
+        Check(timeout.Error==Reason.WaitTimeout && timeout.QueueMs is >=29900 and <32500 &&
+            next.db.Opens==2 && next.db.Begins==0 && next.localGate.CurrentCount==0 && other.CurrentCount==1);
+        next.localGate.Release();
+        Check((await next.RunToken(permit)).State==Outcome.Blocked);
+        Console.WriteLine($"PASS one 30s common/session/engine budget {timeout.QueueMs:F1}ms; zero DML");
+        foreach(bool engine in new[]{false,true})
+        {
+            var fixture=new ChangeTests();
+            var p=await fixture.Inspect();
+            var token=await fixture.engine.Approve(p.Token!.Value,Input,fixture.revision,true,false);
+            using var locked=new SemaphoreSlim(engine?1:0,1);
+            if(engine) await fixture.localGate.WaitAsync();
+            var task=fixture.engine.Execute(token.Token!.Value,Input,fixture.revision,default,locked);
+            Check(fixture.engine.CancelWait(token.ExecutionId!.Value));
+            Check((await task).Error==Reason.WaitCancelled && fixture.db.Begins==0 && locked.CurrentCount==(engine?1:0));
+            if(engine) fixture.localGate.Release();
+            Check((await fixture.RunToken(await fixture.Permit())).State==Outcome.Committed);
+        }
+        Console.WriteLine("PASS cancel after common grant on both subsequent gates, next request committed");
+    }
+
+    private static async Task QueueChecks()
+    {
+        foreach(var mode in new[]{"cancel","expire","disconnect","revision","inspect","name","run"})
+        {
+            var first=new ChangeTests();
+            var next=new ChangeTests();
+            using var held=new SemaphoreSlim(0,1);
+            var one=first.engine.Execute(await first.Permit(),Input,first.revision,default,held);
+            var p=await next.Inspect();
+            var a=await next.engine.Approve(p.Token!.Value,Input,next.revision,true,false);
+            var id=a.ExecutionId!.Value;
+            var two=next.RunToken(a.Token!.Value);
+            Check(next.engine.Progress(id)=="Waiting" && next.db.Begins==0);
+            Check(!first.engine.CancelWait(id));
+            Check((await next.RunToken(a.Token.Value)).State==Outcome.Blocked);
+            switch(mode)
+            {
+                case "cancel": Check(next.engine.CancelWait(id) && (await two).Error==Reason.WaitCancelled); break;
+                case "expire": next.clock.Now=next.clock.Now.AddMinutes(16); break;
+                case "disconnect": next.scope=null; break;
+                case "revision": next.scope=next.scope! with {Revision=Guid.NewGuid()}; break;
+                case "inspect": await next.Inspect(); break;
+                case "name": next.db.Name="changed"; break;
+            }
+            held.Release();
+            Check((await one).State==Outcome.Committed);
+            var r=await two;
+            Check((mode=="run"?r.State==Outcome.Committed:r.Attempted.Length==0) && !next.engine.CancelWait(id));
+            if(mode!="run" && mode!="name") Check(next.db.Begins==0);
+        }
+        Console.WriteLine("PASS process queue, duplicate, cancellation, expiry, disconnect, revision and stale data");
     }
 
     private static async Task Policies()
@@ -183,7 +255,7 @@ internal sealed class ChangeTests
         {
             var isolated = ChangeEngine.ForSqlServer(AppContext.BaseDirectory, sandbox.clock, new(1),
                 () => sandbox.scope, _ => new SaveSettings { Settings = new("Mock", CommandTimeout:17) },
-                new History(Path.Combine(tempStore.FullName,"history.db"),"test"));
+                new History(Path.Combine(tempStore.FullName,"history.db"),"test",ExecutionKind.SqlServer));
             Check((await isolated.Inspect(Input,sandbox.revision)).State == Outcome.Refresh);
         }
         finally { tempStore.Delete(true); }
@@ -246,7 +318,7 @@ internal sealed class ChangeTests
                 var token = await f.Permit();
                 var path = Path.Combine(temp.FullName,file);
                 File.AppendAllText(path," ");
-                Check((await f.RunToken(token)).Error == Reason.SqlChanged && f.db.Opens==2);
+                Check((await f.RunToken(token)).Error == Reason.SqlChanged && f.db.Opens==2 && f.db.Writes.Count==0);
                 File.Copy(Path.Combine(AppContext.BaseDirectory,file),path,true);
             }
         }
@@ -309,8 +381,169 @@ internal sealed class ChangeTests
         }
     }
 
+    private static List<Action> MetadataChecks(LabTarget.Facts ok)
+    {
+        (string Name,SqlDbType Type,object? Value)[] server=[
+            ("MachineName",SqlDbType.NVarChar,ok.MachineName),
+            ("ServerName",SqlDbType.NVarChar,ok.ServerName),
+            ("InstanceName",SqlDbType.NVarChar,ok.InstanceName),
+            ("Edition",SqlDbType.NVarChar,ok.Edition),
+            ("ProductVersion",SqlDbType.NVarChar,ok.Version),
+            ("Transport",SqlDbType.NVarChar,ok.Transport),
+            ("Authentication",SqlDbType.NVarChar,ok.Authentication),
+            ("DatabaseName",SqlDbType.NVarChar,ok.Database),
+            ("DatabaseId",SqlDbType.Int,ok.Id),
+            ("LoginName",SqlDbType.NVarChar,ok.Login),
+            ("UserName",SqlDbType.NVarChar,ok.User),
+            ("IsSysAdmin",SqlDbType.Int,ok.Admin),
+            ("IsDbOwner",SqlDbType.Int,ok.Owner),
+            ("HasControl",SqlDbType.Int,ok.Control)];
+        (string Name,SqlDbType Type,object? Value)[] marker=[
+            ("Marker",SqlDbType.UniqueIdentifier,Guid.Parse(LabTarget.Marker)),
+            ("HostName",SqlDbType.NVarChar,LabTarget.Server),
+            ("DatabaseId",SqlDbType.Int,5),("FixtureVersion",SqlDbType.Int,1),("IsReady",SqlDbType.Bit,true)];
+
+        static SqlDataRecord Record((string Name,SqlDbType Type,object? Value)[] fields)
+        {
+            var row=new SqlDataRecord(fields.Select(f=>f.Type is SqlDbType.NVarChar or SqlDbType.VarChar
+                ? new SqlMetaData(f.Name,f.Type,128) : new SqlMetaData(f.Name,f.Type)).ToArray());
+            for(int i=0;i<fields.Length;i++) row.SetValue(i,fields[i].Value!);
+            return row;
+        }
+        var check=new TargetCheck();
+        Check(check.Server(Record(server))==ok);
+        check.Marker(Record(marker));
+        check.Stage("local","LabTarget.CheckLocal");
+        var early=check.Diagnostic(new InvalidCastException("SECRET"));
+        Check(!early.Contains("SECRET") && early.Contains("column=-") && early.Contains("stage=local"));
+
+        List<Action> invalid=[];
+        void Reject(SqlDataRecord row,int index,bool identity=false,string? expected=null)
+        {
+            string label=(identity?marker:server)[index].Name;
+            void Read()
+            {
+                if(identity) check.Marker(row);
+                else LabTarget.RequireServer(check.Server(row));
+            }
+            try { Read(); throw new Exception("Accepted invalid metadata"); }
+            catch(InvalidDataException ex)
+            {
+                var detail=check.Diagnostic(ex);
+                Check(detail.Contains($"column={label}[{index}]") && !detail.Contains("SECRET") &&
+                    !detail.Contains(ok.Login) && (expected==null || detail.Contains(expected)));
+                if(expected=="int/smallint") Console.WriteLine("Synthetic diagnostic: "+detail);
+            }
+            invalid.Add(Read);
+        }
+        Reject(Record([..server[..8],("DatabaseId",SqlDbType.SmallInt,(short)5),..server[9..]]),8,expected:"int/smallint");
+        Reject(Record([..server[..8],("DatabaseId",SqlDbType.BigInt,1L+int.MaxValue),..server[9..]]),8);
+        Reject(Record([("MachineName",SqlDbType.VarChar,"SECRET"),..server[1..]]),0);
+        Reject(Record([server[1],server[0],..server[2..]]),0);
+        Reject(Record([("MachineName",SqlDbType.NVarChar,null),..server[1..]]),0,expected:"DBNull=True");
+        for(int i=11;i<=13;i++)
+        {
+            var copy=server.ToArray();
+            copy[i].Value=DBNull.Value;
+            Reject(Record(copy),i,expected:"DBNull=True");
+        }
+        Reject(Record(server[..13]),13);
+        Reject(Record([("Marker",SqlDbType.NVarChar,LabTarget.Marker),..marker[1..]]),0,true);
+        Reject(Record([..marker[..4],("IsReady",SqlDbType.Int,1)]),4,true);
+        Reject(Record([..marker[..4],("IsReady",SqlDbType.Bit,DBNull.Value)]),4,true,"DBNull=True");
+        return invalid;
+    }
+
+    private static async Task TargetChecks()
+    {
+        var ok = new LabTarget.Facts(LabTarget.Machine,LabTarget.Server,"LocalTest",
+            "Developer Edition (64-bit)","ExampleVersion","Shared memory","NTLM","LocalDatabase",5,
+            LabTarget.Runner,"FixtureUser",0,0,0);
+        LabTarget.RequireServer(ok);
+        var marker=Guid.Parse(LabTarget.Marker);
+        LabTarget.RequireMarker(marker,LabTarget.Server,5,1,true);
+        using var offline=ConnectionFactory.CreateConnection(LabTarget.Settings,null,"LocalDatabase");
+        var options=new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(offline.ConnectionString);
+        LabTarget.RequireOptions(options);
+        var invalid=new LabTarget.Facts[] {
+            ok with { MachineName="other" },ok with { ServerName="other" },ok with { InstanceName="other" },
+            ok with { InstanceName="" },ok with { Database="other" },ok with { Id=6 },
+            ok with { Authentication="SQL" },ok with { Transport="TCP" },ok with { Transport="Named pipe" },
+            ok with { Login="another" },ok with { User="dbo" },ok with { Admin=1 },ok with { Owner=1 },
+            ok with { Control=1 },ok with { Version="15.0" },ok with { Edition="Express" }
+        };
+        List<Action> checks=invalid.Select<LabTarget.Facts,Action>(f=>()=>LabTarget.RequireServer(f)).ToList();
+        checks.AddRange([
+            ()=>LabTarget.RequireMarker(null,LabTarget.Server,5,1,true),
+            ()=>LabTarget.RequireMarker(Guid.Empty,LabTarget.Server,5,1,true),
+            ()=>LabTarget.RequireMarker(marker,"other",5,1,true),
+            ()=>LabTarget.RequireMarker(marker,LabTarget.Server,6,1,true),
+            ()=>LabTarget.RequireMarker(marker,LabTarget.Server,5,2,true),
+            ()=>LabTarget.RequireMarker(marker,LabTarget.Server,5,1,false),
+            ()=>LabTarget.RequireOptions(new(options.ConnectionString){IntegratedSecurity=false}),
+            ()=>LabTarget.RequireOptions(new(options.ConnectionString){DataSource="tcp:invalid"}),
+            ()=>LabTarget.RequireOptions(new(options.ConnectionString){DataSource="np:invalid"}),
+            ()=>LabTarget.RequireOptions(new(options.ConnectionString){ConnectRetryCount=1})
+        ]);
+        Check(checks.Count==26);
+        checks.Add(()=>LabTarget.RequireServer(ok with { Version="OtherVersion" }));
+        var metadata=MetadataChecks(ok);
+        foreach(var reject in checks.Concat(metadata))
+        {
+            var fake=new FakeChangeSql();
+            var scope=new Scope(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),fake.Identity,17);
+            int attempts=0;
+            var engine=new ChangeEngine(AppContext.BaseDirectory,new TestClock(),new(1),()=>scope,
+                (s,p,ct)=>{
+                    if(++attempts>=3) reject();
+                    return fake.Open(s,p,ct);
+                });
+            var preview=await engine.Inspect(Input,scope.Revision);
+            var permit=await engine.Approve(preview.Token!.Value,Input,scope.Revision,true,false);
+            var result=await engine.Execute(permit.Token!.Value,Input,scope.Revision);
+            Check(result.State==Outcome.Refresh && result.Error==Reason.Identity && attempts==3 &&
+                result.Attempted.Length==0 && fake.Writes.Count==0 && fake.Begins==0);
+        }
+        Console.WriteLine($"PASS {checks.Count} invalid targets, no retry or DML");
+        Console.WriteLine($"PASS valid server and marker, redaction, {metadata.Count} invalid metadata cases, no transaction or DML");
+        var pending=new HashSet<string>();
+        var done=new HashSet<string>{"9901001","9901002","9901003","9901012","9901013","0001009"};
+        for(int i=0;i<3;i++)
+        {
+            var rows=BaseFixture.Expected(i,pending).ToArray();
+            Check(rows.Length==new[]{15,72,13}[i] && BaseFixture.Compare(i,rows,pending)==0);
+            var final=BaseFixture.Expected(i,done).ToArray();
+            Check(final.Length==new[]{15,64,13}[i] && BaseFixture.Compare(i,final,done)==new[]{4,8,5}[i]);
+            rows[0][new[]{"Field006","Field082","Field086"}[i]]="changed";
+            try { BaseFixture.Compare(i,rows,pending); throw new Exception("drift accepted"); }
+            catch(InvalidDataException) { }
+        }
+        Check(!RunReport.Confirmed(true,RunReport.Confirmation) && !RunReport.Confirmed(false,null) &&
+            !RunReport.Confirmed(false,"COMMIT") && RunReport.Confirmed(false,"COMMIT 6 8 6"));
+        var reportFolder=Directory.CreateTempSubdirectory();
+        try
+        {
+            var fixture=new ChangeTests();
+            fixture.db.Name="sensitive-test-name";
+            var result=await fixture.RunToken(await fixture.Permit());
+            using(var report=new RunReport(reportFolder.FullName))
+            {
+                report.Begin(Input.EmpNo,"가상","1/2/1");
+                report.Record(result);
+                report.Fail(new InvalidOperationException("sensitive-error"));
+            }
+            var content=File.ReadAllText(Directory.GetFiles(reportFolder.FullName,"*.md",SearchOption.AllDirectories).Single());
+            Check(!content.Contains("sensitive-") && content.Contains(result.Id.ToString()) &&
+                content.Contains("COMMIT Confirmed") && content.Contains("미검증 또는 미시작"));
+        }
+        finally { reportFolder.Delete(true); }
+        Console.WriteLine("PASS interactive confirmation, interrupted report and privacy");
+        Console.WriteLine("PASS Base fixture 15/72/13 -> 15/64/13, changed 4/8/5, drift rejected");
+    }
+
     internal static async Task Run()
     {
+        await TargetChecks();
         await Policies();
         Console.WriteLine("PASS change policies");
         Binding();
@@ -319,6 +552,8 @@ internal sealed class ChangeTests
         Console.WriteLine("PASS change snapshot");
         await ApprovalChecks();
         Console.WriteLine("PASS change approvals and SQL pins");
+        await LockBudget();
+        await QueueChecks();
         await Transactions();
         Console.WriteLine("PASS change transactions and outcomes");
     }
